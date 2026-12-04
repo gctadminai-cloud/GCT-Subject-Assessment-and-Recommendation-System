@@ -5,6 +5,7 @@ const {
   getPendingVerifications,
   getStudentById,
   updateStudentApproval,
+  approveAllPendingStudents,
   createStudent,
   updateStudent,
   deleteStudent,
@@ -19,6 +20,10 @@ router.get('/', authenticate, requireRole('registrar_staff', 'registrar_admin'),
 
 // Registrar view pending verifications queue
 router.get('/pending', authenticate, requireRole('registrar_staff', 'registrar_admin'), getPendingVerifications);
+
+// Registrar bulk approve all pending student registrations
+router.put('/approve-all', authenticate, requireRole('registrar_staff', 'registrar_admin'), approveAllPendingStudents);
+router.post('/approve-all', authenticate, requireRole('registrar_staff', 'registrar_admin'), approveAllPendingStudents);
 
 // Middleware: Allows Registrar Admin OR Vercel Cron invocation
 const allowAdminOrCron = (req, res, next) => {

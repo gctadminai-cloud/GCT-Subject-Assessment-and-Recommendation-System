@@ -407,6 +407,96 @@ async function getStudentById(req, res) {
   }
 }
 
+function extractRequestOrigin(req) {
+  let requestOrigin = req?.headers?.origin || null;
+  if (!requestOrigin && req?.headers?.referer) {
+    try {
+      requestOrigin = new URL(req.headers.referer).origin;
+    } catch (_) {}
+  }
+  if (!requestOrigin && req?.headers?.['x-forwarded-host']) {
+    const proto = req.headers['x-forwarded-proto'] || 'https';
+    requestOrigin = `${proto}://${req.headers['x-forwarded-host']}`;
+  }
+  return requestOrigin;
+}
+
+/**
+ * Approve a single student registration, provision/update credentials, and email password.
+ */
+async function approveSingleStudent({ lookupId, studentRow, requestOrigin }) {
+  const crypto = require('crypto');
+  const studentId = studentRow?.student_id || lookupId;
+
+  await supabase
+    .from('students')
+    .update({ verified: true, status: 'approved' })
+    .or(`student_id.eq.${studentId},id.eq.${studentId}`);
+
+  const generatedPassword = generateRandomPassword();
+  const passwordHash = await bcrypt.hash(generatedPassword, 10);
+  const now = new Date().toISOString();
+
+  const { data: existingAccounts } = await supabase
+    .from('accounts')
+    .select('*')
+    .or(`student_id.eq.${studentId},username.eq.${studentId}`)
+    .limit(1);
+
+  if (existingAccounts && existingAccounts.length > 0) {
+    await supabase
+      .from('accounts')
+      .update({
+        status: 'approved',
+        password_hash: passwordHash,
+        role: 'student',
+        bulk_imported: false
+      })
+      .or(`student_id.eq.${studentId},username.eq.${studentId}`);
+  } else {
+    await supabase
+      .from('accounts')
+      .insert([{
+        id: `acc-${crypto.randomUUID()}`,
+        student_id: studentId,
+        username: studentId,
+        password_hash: passwordHash,
+        role: 'student',
+        status: 'approved',
+        bulk_imported: false,
+        created_at: now
+      }]);
+  }
+
+  const profileFilters = [`id.eq.${lookupId}`, `email.ilike.${studentId.toLowerCase()}%`];
+  if (studentRow?.email) profileFilters.push(`email.eq.${studentRow.email}`);
+  await supabase
+    .from('profiles')
+    .update({ approval_status: 'approved' })
+    .or(profileFilters.join(','));
+
+  const targetEmail = studentRow?.email || `${studentId.toLowerCase()}@student.gct.edu.ph`;
+  const targetName = studentRow?.full_name || studentId;
+
+  let emailDelivered = false;
+  try {
+    const mailResult = await sendStudentApprovalPassword(targetEmail, targetName, studentId, generatedPassword, requestOrigin);
+    emailDelivered = Boolean(mailResult?.delivered);
+  } catch (mailErr) {
+    console.warn(`⚠️ [STUDENT APPROVAL] Email send failed for ${studentId} (${targetEmail}):`, mailErr.message);
+  }
+
+  console.log(`✅ [STUDENT APPROVAL] Student ${studentId} (${targetName}) approved. Password sent to ${targetEmail}.`);
+
+  return {
+    studentId,
+    targetEmail,
+    targetName,
+    generatedPassword,
+    emailDelivered
+  };
+}
+
 /**
  * Registrar Review & Approval of Student Registration
  * Sets verified = true in students and status = 'approved' in accounts.
@@ -433,89 +523,28 @@ async function updateStudentApproval(req, res) {
       studentId = studentRow.student_id;
     }
 
-    // 2. Update students table (verified = true if approved)
-    const isVerified = approval_status === 'approved';
+    if (approval_status === 'approved') {
+      const requestOrigin = extractRequestOrigin(req);
+      const result = await approveSingleStudent({ lookupId: id, studentRow, requestOrigin });
+      global._cachedStudentSummaries = null;
+      global._cachedStudentSummariesTime = 0;
+
+      return res.json({
+        message: `Student ${result.studentId} registration approved! System-generated password sent to ${result.targetEmail} (valid for 1 week).`,
+        studentId: result.studentId,
+        approval_status: 'approved',
+        verified: true,
+        generatedPassword: result.generatedPassword,
+        email: result.targetEmail
+      });
+    }
+
+    // 2. Update students table for rejected/pending
+    const isVerified = false;
     await supabase
       .from('students')
       .update({ verified: isVerified, status: approval_status })
       .or(`student_id.eq.${studentId},id.eq.${studentId}`);
-
-    let generatedPassword = null;
-    const targetEmail = studentRow?.email || `${studentId.toLowerCase()}@student.gct.edu.ph`;
-    const targetName = studentRow?.full_name || studentId;
-
-    if (approval_status === 'approved') {
-      // Generate secure random password valid for one week
-      generatedPassword = generateRandomPassword();
-      const passwordHash = await bcrypt.hash(generatedPassword, 10);
-      const now = new Date().toISOString();
-
-      // Upsert into accounts table
-      const { data: existingAccounts } = await supabase
-        .from('accounts')
-        .select('*')
-        .or(`student_id.eq.${studentId},username.eq.${studentId}`)
-        .limit(1);
-
-      if (existingAccounts && existingAccounts.length > 0) {
-        await supabase
-          .from('accounts')
-          .update({
-            status: 'approved',
-            password_hash: passwordHash,
-            role: 'student',
-            bulk_imported: false
-          })
-          .or(`student_id.eq.${studentId},username.eq.${studentId}`);
-      } else {
-        await supabase
-          .from('accounts')
-          .insert([{
-            id: `acc-${Date.now()}`,
-            student_id: studentId,
-            username: studentId,
-            password_hash: passwordHash,
-            role: 'student',
-            status: 'approved',
-            bulk_imported: false,
-            created_at: now
-          }]);
-      }
-
-      // Sync profiles table for backwards compatibility
-      const profileFilters = [`id.eq.${id}`, `email.ilike.${studentId.toLowerCase()}%`];
-      if (studentRow?.email) profileFilters.push(`email.eq.${studentRow.email}`);
-      await supabase
-        .from('profiles')
-        .update({ approval_status: 'approved', password_hash: passwordHash })
-        .or(profileFilters.join(','));
-
-      // Derive request origin (e.g. from Vercel deployment when admin approves student)
-      let requestOrigin = req?.headers?.origin || null;
-      if (!requestOrigin && req?.headers?.referer) {
-        try {
-          requestOrigin = new URL(req.headers.referer).origin;
-        } catch (_) {}
-      }
-      if (!requestOrigin && req?.headers?.['x-forwarded-host']) {
-        const proto = req.headers['x-forwarded-proto'] || 'https';
-        requestOrigin = `${proto}://${req.headers['x-forwarded-host']}`;
-      }
-
-      // Send system-generated password to student's Gmail with 1-week notice
-      await sendStudentApprovalPassword(targetEmail, targetName, studentId, generatedPassword, requestOrigin);
-
-      console.log(`✅ [STUDENT APPROVAL] Student ${studentId} (${targetName}) approved. Password sent to ${targetEmail}.`);
-
-      return res.json({
-        message: `Student ${studentId} registration approved! System-generated password sent to ${targetEmail} (valid for 1 week).`,
-        studentId,
-        approval_status: 'approved',
-        verified: true,
-        generatedPassword,
-        email: targetEmail
-      });
-    }
 
     if (approval_status === 'rejected') {
       await supabase
@@ -546,6 +575,112 @@ async function updateStudentApproval(req, res) {
     });
   } catch (error) {
     console.error('Update Student Approval Error:', error);
+    res.status(500).json({ error: error.message });
+  }
+}
+
+/**
+ * Bulk Approve All Pending Student Registrations
+ * Approves all pending student registrations (or a specified list of pending student_ids),
+ * generates one-week random passwords, and emails each student.
+ */
+async function approveAllPendingStudents(req, res) {
+  try {
+    const requestedIds = Array.isArray(req.body?.student_ids)
+      ? Array.from(new Set(req.body.student_ids.map(v => String(v || '').trim()).filter(Boolean)))
+      : null;
+
+    const { data: pendingAccounts, error: accErr } = await supabase
+      .from('accounts')
+      .select('id, student_id, username, status')
+      .eq('role', 'student')
+      .eq('status', 'pending')
+      .limit(50000);
+
+    if (accErr) throw accErr;
+
+    const pendingAccountIds = new Set();
+    (pendingAccounts || []).forEach(a => {
+      const sid = String(a.student_id || a.username || '').trim();
+      if (sid) pendingAccountIds.add(sid);
+    });
+
+    let targetIds;
+    if (requestedIds && requestedIds.length > 0) {
+      // Only approve IDs that are actually still pending so approved accounts aren't accidentally reset
+      targetIds = requestedIds.filter(id => pendingAccountIds.has(id));
+    } else {
+      targetIds = Array.from(pendingAccountIds);
+    }
+
+    if (targetIds.length === 0) {
+      return res.json({
+        message: 'No pending student registrations found to approve.',
+        approvedCount: 0,
+        failedCount: 0,
+        emailedCount: 0,
+        results: []
+      });
+    }
+
+    const { data: studentRows } = await supabase
+      .from('students')
+      .select('*')
+      .in('student_id', targetIds);
+
+    const studentsById = new Map((studentRows || []).map(s => [String(s.student_id).trim(), s]));
+    const requestOrigin = extractRequestOrigin(req);
+
+    const results = [];
+    const BATCH_SIZE = 5;
+    for (let i = 0; i < targetIds.length; i += BATCH_SIZE) {
+      const batch = targetIds.slice(i, i + BATCH_SIZE);
+      const settled = await Promise.allSettled(
+        batch.map(studentId =>
+          approveSingleStudent({
+            lookupId: studentId,
+            studentRow: studentsById.get(studentId) || null,
+            requestOrigin
+          })
+        )
+      );
+
+      settled.forEach((outcome, idx) => {
+        const sid = batch[idx];
+        if (outcome.status === 'fulfilled') {
+          results.push({
+            studentId: outcome.value.studentId,
+            email: outcome.value.targetEmail,
+            emailDelivered: outcome.value.emailDelivered,
+            status: 'approved'
+          });
+        } else {
+          console.error(`❌ [BULK APPROVAL] Failed for ${sid}:`, outcome.reason?.message || outcome.reason);
+          results.push({
+            studentId: sid,
+            status: 'failed',
+            error: outcome.reason?.message || 'Approval failed'
+          });
+        }
+      });
+    }
+
+    global._cachedStudentSummaries = null;
+    global._cachedStudentSummariesTime = 0;
+
+    const approvedResults = results.filter(r => r.status === 'approved');
+    const failedResults = results.filter(r => r.status === 'failed');
+    const emailedCount = approvedResults.filter(r => r.emailDelivered).length;
+
+    res.json({
+      message: `Approved ${approvedResults.length} pending student registration(s)! System-generated passwords sent to ${emailedCount} student(s) (valid for 1 week).`,
+      approvedCount: approvedResults.length,
+      failedCount: failedResults.length,
+      emailedCount,
+      results
+    });
+  } catch (error) {
+    console.error('Approve All Pending Students Error:', error);
     res.status(500).json({ error: error.message });
   }
 }
@@ -901,6 +1036,7 @@ module.exports = {
   getPendingVerifications,
   getStudentById,
   updateStudentApproval,
+  approveAllPendingStudents,
   createStudent,
   updateStudent,
   deleteStudent,

@@ -123,6 +123,160 @@ async function createStaffAccount(req, res) {
   }
 }
 
+async function updateStaffAccount(req, res) {
+  try {
+    const { id } = req.params;
+    const { full_name, name, username, email, role, password, newPassword } = req.body;
+
+    const { data: accRows, error: findErr } = await supabase
+      .from('accounts')
+      .select('*')
+      .or(`id.eq.${id},username.eq.${id}`)
+      .in('role', ['registrar_staff', 'registrar_admin'])
+      .limit(1);
+
+    if (findErr) throw findErr;
+    const accountRow = accRows?.[0];
+    if (!accountRow) {
+      return res.status(404).json({ error: 'Registrar officer account not found.' });
+    }
+
+    const oldUsername = accountRow.username;
+    const oldEmail = oldUsername.includes('@') ? oldUsername : `${oldUsername}@gct.edu.ph`;
+
+    const accountUpdates = {};
+    const profileUpdates = {};
+
+    const trimmedName = (full_name ?? name);
+    if (trimmedName !== undefined) {
+      const cleanName = String(trimmedName).trim();
+      if (!cleanName) {
+        return res.status(400).json({ error: 'Full name cannot be empty.' });
+      }
+      profileUpdates.full_name = cleanName;
+    }
+
+    let nextUsername = oldUsername;
+    if (username !== undefined) {
+      const cleanUsername = String(username).trim().toLowerCase();
+      if (!cleanUsername) {
+        return res.status(400).json({ error: 'Username cannot be empty.' });
+      }
+      if (cleanUsername !== oldUsername.toLowerCase()) {
+        const { data: conflict } = await supabase
+          .from('accounts')
+          .select('id, username')
+          .or(`username.ilike.${cleanUsername},student_id.ilike.${cleanUsername}`)
+          .neq('id', accountRow.id)
+          .limit(1);
+
+        if (conflict && conflict.length > 0) {
+          return res.status(400).json({
+            error: `Username '${cleanUsername}' is already taken. Please choose a different username.`
+          });
+        }
+        accountUpdates.username = cleanUsername;
+        nextUsername = cleanUsername;
+      }
+    }
+
+    if (email !== undefined) {
+      const cleanEmail = String(email).trim().toLowerCase();
+      if (!cleanEmail || !cleanEmail.includes('@')) {
+        return res.status(400).json({ error: 'Please provide a valid email address.' });
+      }
+      profileUpdates.email = cleanEmail;
+    }
+
+    const isPrimaryAdmin =
+      accountRow.id === 'acc-admin-main' ||
+      oldUsername.toLowerCase() === 'admin' ||
+      oldUsername.toLowerCase() === 'registrar_admin';
+
+    if (role !== undefined) {
+      const normalizedRole = role === 'registrar_admin' ? 'registrar_admin' : 'registrar_staff';
+      if (normalizedRole !== accountRow.role) {
+        if (isPrimaryAdmin || (req.user?.id && req.user.id === accountRow.id && normalizedRole !== 'registrar_admin')) {
+          return res.status(400).json({
+            error: 'Cannot change the role of the primary System Administrator or your own active administrator account.'
+          });
+        }
+        accountUpdates.role = normalizedRole;
+        profileUpdates.role = normalizedRole;
+      }
+    }
+
+    const rawPassword = password !== undefined ? password : newPassword;
+    let passwordChanged = false;
+    if (rawPassword !== undefined && String(rawPassword).trim() !== '') {
+      const cleanPassword = String(rawPassword).trim();
+      if (cleanPassword.length < 6) {
+        return res.status(400).json({ error: 'Password must be at least 6 characters long.' });
+      }
+      const passwordHash = await bcrypt.hash(cleanPassword, 10);
+      accountUpdates.password_hash = passwordHash;
+      passwordChanged = true;
+    }
+
+    if (Object.keys(accountUpdates).length === 0 && Object.keys(profileUpdates).length === 0) {
+      return res.status(400).json({ error: 'No changes provided to update.' });
+    }
+
+    if (Object.keys(accountUpdates).length > 0) {
+      const { error: updateAccErr } = await supabase
+        .from('accounts')
+        .update(accountUpdates)
+        .eq('id', accountRow.id);
+      if (updateAccErr) throw updateAccErr;
+    }
+
+    // Find existing profile by id or email
+    const { data: existingProfiles } = await supabase
+      .from('profiles')
+      .select('*')
+      .or(`id.eq.${accountRow.id},email.ilike.${oldEmail}`)
+      .limit(1);
+
+    const existingProfile = existingProfiles?.[0] || null;
+    if (existingProfile) {
+      if (Object.keys(profileUpdates).length > 0) {
+        const { error: updateProfErr } = await supabase
+          .from('profiles')
+          .update(profileUpdates)
+          .eq('id', existingProfile.id);
+        if (updateProfErr) throw updateProfErr;
+      }
+    } else {
+      await supabase.from('profiles').upsert([{
+        id: accountRow.id,
+        email: profileUpdates.email || (nextUsername.includes('@') ? nextUsername : `${nextUsername}@gct.edu.ph`),
+        role: accountUpdates.role || accountRow.role,
+        full_name: profileUpdates.full_name || (accountRow.role === 'registrar_admin' ? 'System Administrator' : nextUsername),
+        approval_status: 'approved',
+        created_at: accountRow.created_at || new Date().toISOString()
+      }], { onConflict: 'id' });
+    }
+
+    res.json({
+      message: passwordChanged
+        ? 'Registrar officer account and password updated successfully.'
+        : 'Registrar officer account updated successfully.',
+      passwordChanged,
+      account: {
+        id: accountRow.id,
+        username: nextUsername,
+        email: profileUpdates.email || existingProfile?.email || oldEmail,
+        name: profileUpdates.full_name || existingProfile?.full_name || nextUsername,
+        role: accountUpdates.role || accountRow.role,
+        status: accountRow.status === 'approved' || accountRow.status === 'active' ? 'active' : 'inactive'
+      }
+    });
+  } catch (error) {
+    console.error('Update Staff Account Error:', error);
+    res.status(500).json({ error: error.message });
+  }
+}
+
 async function updateStaffStatus(req, res) {
   try {
     const { id } = req.params;
@@ -205,6 +359,7 @@ async function deleteStaffAccount(req, res) {
 module.exports = {
   getStaffAccounts,
   createStaffAccount,
+  updateStaffAccount,
   updateStaffStatus,
   deleteStaffAccount
 };

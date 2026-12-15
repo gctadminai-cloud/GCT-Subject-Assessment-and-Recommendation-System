@@ -34,9 +34,7 @@ export const AdminHomeModule: React.FC<AdminHomeModuleProps> = ({ onTabChange })
     passingThreshold,
     maxFailedPrereqs,
     activeAcademicYear,
-    activeSemesterSetting,
-    maxRegularUnits,
-    deansListGwaCutoff
+    activeSemesterSetting
   } = useRegistrarData();
 
   // Current Live Date & Time
@@ -376,39 +374,6 @@ export const AdminHomeModule: React.FC<AdminHomeModuleProps> = ({ onTabChange })
               </div>
               <ArrowRight size={14} color="#DBEAFE" />
             </button>
-
-            <button
-              onClick={() => onTabChange?.('settings')}
-              style={{
-                background: 'rgba(255, 255, 255, 0.1)',
-                color: '#DBEAFE',
-                border: '1px solid rgba(255, 255, 255, 0.2)',
-                borderRadius: '12px',
-                padding: '0.6rem 1.25rem',
-                fontSize: '0.8rem',
-                fontWeight: 600,
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: '0.6rem',
-                transition: 'all 0.2s ease'
-              }}
-              onMouseEnter={e => {
-                e.currentTarget.style.color = '#FFFFFF';
-                e.currentTarget.style.background = 'rgba(255, 255, 255, 0.18)';
-              }}
-              onMouseLeave={e => {
-                e.currentTarget.style.color = '#DBEAFE';
-                e.currentTarget.style.background = 'rgba(255, 255, 255, 0.1)';
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                <Sliders size={14} />
-                <span>Academic Policies</span>
-              </div>
-              <ChevronRight size={14} />
-            </button>
           </div>
         </div>
       </div>
@@ -626,7 +591,7 @@ export const AdminHomeModule: React.FC<AdminHomeModuleProps> = ({ onTabChange })
                 )}
               </div>
               <p style={{ fontSize: '0.76rem', color: '#64748B', margin: 0, lineHeight: 1.4 }}>
-                Review ID & selfie submissions, approve student signups, and manage staff accounts.
+                Approve all new student signups, and manage all the users accounts.
               </p>
             </div>
           </div>
@@ -821,154 +786,82 @@ export const AdminHomeModule: React.FC<AdminHomeModuleProps> = ({ onTabChange })
         </div>
       </div>
 
-      {/* 4. SPLIT ROW: DEGREE PROGRAMS MATRIX DISTRIBUTION + ACTIVE POLICIES */}
-      <div style={{ display: 'grid', gridTemplateColumns: '7fr 5fr', gap: '1.5rem', alignItems: 'stretch' }}>
-
-        {/* Left: Degree Programs Enrollment & Performance Table */}
-        <div className="glass-card" style={{ padding: '1.5rem', display: 'flex', flexDirection: 'column' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem', flexWrap: 'wrap', gap: '0.5rem' }}>
-            <div>
-              <h3 style={{ fontSize: '1.1rem', fontWeight: 800, color: '#0F172A', margin: 0 }}>
-                Academic Programs Enrollment Matrix
-              </h3>
-              <p style={{ fontSize: '0.75rem', color: '#64748B', margin: '0.15rem 0 0 0' }}>
-                Distribution of enrolled students, curriculum course load, and academic pass rates
-              </p>
-            </div>
-            <button
-              onClick={() => onTabChange?.('curriculum')}
-              className="btn btn-secondary btn-sm"
-              style={{ fontSize: '0.78rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
-            >
-              <BookPlus size={14} /> View All Offerings
-            </button>
-          </div>
-
-          <div className="table-container" style={{ flex: 1 }}>
-            <table className="custom-table" style={{ fontSize: '0.82rem' }}>
-              <thead>
-                <tr>
-                  <th>Code</th>
-                  <th>Degree Program</th>
-                  <th style={{ textAlign: 'center' }}>Students</th>
-                  <th style={{ textAlign: 'center' }}>Standing</th>
-                  <th style={{ textAlign: 'center' }}>Pass Rate</th>
-                </tr>
-              </thead>
-              <tbody>
-                {programStats.map(p => (
-                  <tr key={p.code}>
-                    <td style={{ fontWeight: 800, color: '#2563EB' }}>
-                      <span className={`badge badge-${p.code}`} style={{ fontSize: '0.75rem' }}>
-                        {p.code}
-                      </span>
-                    </td>
-                    <td>
-                      <div style={{ fontWeight: 700, color: '#0F172A' }}>{p.name}</div>
-                      <div style={{ fontSize: '0.7rem', color: '#64748B' }}>{p.subjectCount} Subjects in 4-Year Curriculum</div>
-                    </td>
-                    <td style={{ textAlign: 'center', fontWeight: 800 }}>
-                      <span style={{ background: '#EFF6FF', color: '#1D4ED8', padding: '3px 9px', borderRadius: '8px', fontSize: '0.78rem', fontWeight: 700 }}>
-                        {p.studentCount} Students
-                      </span>
-                    </td>
-                    <td style={{ textAlign: 'center' }}>
-                      <div style={{ fontSize: '0.74rem', fontWeight: 700 }}>
-                        <span style={{ color: '#059669' }}>{p.regularCount} Reg</span>
-                        {p.deficientCount > 0 && (
-                          <span style={{ color: '#DC2626', marginLeft: '0.3rem' }}>• {p.deficientCount} Def</span>
-                        )}
-                      </div>
-                    </td>
-                    <td style={{ textAlign: 'center' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.45rem' }}>
-                        <div style={{ width: '50px', height: '6px', background: '#E2E8F0', borderRadius: '3px', overflow: 'hidden' }}>
-                          <div style={{
-                            width: `${Math.min(100, p.passRate)}%`,
-                            height: '100%',
-                            background: p.passRate >= 75 ? '#10B981' : '#F59E0B',
-                            borderRadius: '3px'
-                          }} />
-                        </div>
-                        <span style={{ fontSize: '0.75rem', fontWeight: 800, color: p.passRate >= 75 ? '#059669' : '#D97706' }}>
-                          {p.passRate}%
-                        </span>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        {/* Right: Active Institutional Policies Card */}
-        <div className="glass-card" style={{ padding: '1.5rem', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+      {/* 4. DEGREE PROGRAMS MATRIX DISTRIBUTION */}
+      <div className="glass-card" style={{ padding: '1.5rem', display: 'flex', flexDirection: 'column' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem', flexWrap: 'wrap', gap: '0.5rem' }}>
           <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                <ShieldCheck size={20} color="#7C3AED" />
-                <h3 style={{ fontSize: '1.1rem', fontWeight: 800, color: '#0F172A', margin: 0 }}>
-                  Active Academic Policies
-                </h3>
-              </div>
-              <span style={{ fontSize: '0.7rem', background: '#F5F3FF', color: '#7C3AED', padding: '2px 8px', borderRadius: '6px', fontWeight: 800 }}>
-                Enforced by System
-              </span>
-            </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-              <div style={{ background: '#F8FAFC', padding: '0.85rem 1rem', borderRadius: '12px', border: '1px solid #E2E8F0' }}>
-                <div style={{ fontSize: '0.72rem', color: '#64748B', fontWeight: 700, textTransform: 'uppercase' }}>
-                  Passing Grade Mark
-                </div>
-                <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.5rem', marginTop: '0.2rem' }}>
-                  <span style={{ fontSize: '1.35rem', fontWeight: 800, color: '#2563EB' }}>{passingThreshold}%</span>
-                  <span style={{ fontSize: '0.75rem', color: '#64748B', fontWeight: 600 }}>Equivalent to 3.00 Passing Grade</span>
-                </div>
-              </div>
-
-              <div style={{ background: '#F8FAFC', padding: '0.85rem 1rem', borderRadius: '12px', border: '1px solid #E2E8F0' }}>
-                <div style={{ fontSize: '0.72rem', color: '#64748B', fontWeight: 700, textTransform: 'uppercase' }}>
-                  Max Failed Prerequisites Before Hold
-                </div>
-                <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.5rem', marginTop: '0.2rem' }}>
-                  <span style={{ fontSize: '1.35rem', fontWeight: 800, color: '#DC2626' }}>{maxFailedPrereqs}</span>
-                  <span style={{ fontSize: '0.75rem', color: '#64748B', fontWeight: 600 }}>Subjects allowed before advising hold</span>
-                </div>
-              </div>
-
-              <div style={{ background: '#F8FAFC', padding: '0.85rem 1rem', borderRadius: '12px', border: '1px solid #E2E8F0' }}>
-                <div style={{ fontSize: '0.72rem', color: '#64748B', fontWeight: 700, textTransform: 'uppercase' }}>
-                  Maximum Regular Load Units
-                </div>
-                <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.5rem', marginTop: '0.2rem' }}>
-                  <span style={{ fontSize: '1.35rem', fontWeight: 800, color: '#059669' }}>{maxRegularUnits || '24'}</span>
-                  <span style={{ fontSize: '0.75rem', color: '#64748B', fontWeight: 600 }}>Units per semester (Regular Track)</span>
-                </div>
-              </div>
-
-              <div style={{ background: '#F8FAFC', padding: '0.85rem 1rem', borderRadius: '12px', border: '1px solid #E2E8F0' }}>
-                <div style={{ fontSize: '0.72rem', color: '#64748B', fontWeight: 700, textTransform: 'uppercase' }}>
-                  Dean's Honor List GWA Cutoff
-                </div>
-                <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.5rem', marginTop: '0.2rem' }}>
-                  <span style={{ fontSize: '1.35rem', fontWeight: 800, color: '#D97706' }}>≤ {deansListGwaCutoff || '1.75'}</span>
-                  <span style={{ fontSize: '0.75rem', color: '#64748B', fontWeight: 600 }}>No failing or incomplete grades</span>
-                </div>
-              </div>
-            </div>
+            <h3 style={{ fontSize: '1.1rem', fontWeight: 800, color: '#0F172A', margin: 0 }}>
+              Academic Programs Enrollment Matrix
+            </h3>
+            <p style={{ fontSize: '0.75rem', color: '#64748B', margin: '0.15rem 0 0 0' }}>
+              Distribution of enrolled students, curriculum course load, and academic pass rates
+            </p>
           </div>
-
           <button
-            onClick={() => onTabChange?.('settings')}
-            className="btn btn-secondary"
-            style={{ width: '100%', marginTop: '1.25rem', fontSize: '0.82rem', fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.4rem' }}
+            onClick={() => onTabChange?.('curriculum')}
+            className="btn btn-secondary btn-sm"
+            style={{ fontSize: '0.78rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
           >
-            <Sliders size={15} /> Configure Academic Policy Standards
+            <BookPlus size={14} /> View All Offerings
           </button>
         </div>
 
+        <div className="table-container" style={{ flex: 1 }}>
+          <table className="custom-table" style={{ fontSize: '0.82rem' }}>
+            <thead>
+              <tr>
+                <th>Code</th>
+                <th>Degree Program</th>
+                <th style={{ textAlign: 'center' }}>Students</th>
+                <th style={{ textAlign: 'center' }}>Standing</th>
+                <th style={{ textAlign: 'center' }}>Pass Rate</th>
+              </tr>
+            </thead>
+            <tbody>
+              {programStats.map(p => (
+                <tr key={p.code}>
+                  <td style={{ fontWeight: 800, color: '#2563EB' }}>
+                    <span className={`badge badge-${p.code}`} style={{ fontSize: '0.75rem' }}>
+                      {p.code}
+                    </span>
+                  </td>
+                  <td>
+                    <div style={{ fontWeight: 700, color: '#0F172A' }}>{p.name}</div>
+                    <div style={{ fontSize: '0.7rem', color: '#64748B' }}>{p.subjectCount} Subjects in 4-Year Curriculum</div>
+                  </td>
+                  <td style={{ textAlign: 'center', fontWeight: 800 }}>
+                    <span style={{ background: '#EFF6FF', color: '#1D4ED8', padding: '3px 9px', borderRadius: '8px', fontSize: '0.78rem', fontWeight: 700 }}>
+                      {p.studentCount} Students
+                    </span>
+                  </td>
+                  <td style={{ textAlign: 'center' }}>
+                    <div style={{ fontSize: '0.74rem', fontWeight: 700 }}>
+                      <span style={{ color: '#059669' }}>{p.regularCount} Reg</span>
+                      {p.deficientCount > 0 && (
+                        <span style={{ color: '#DC2626', marginLeft: '0.3rem' }}>• {p.deficientCount} Def</span>
+                      )}
+                    </div>
+                  </td>
+                  <td style={{ textAlign: 'center' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.45rem' }}>
+                      <div style={{ width: '50px', height: '6px', background: '#E2E8F0', borderRadius: '3px', overflow: 'hidden' }}>
+                        <div style={{
+                          width: `${Math.min(100, p.passRate)}%`,
+                          height: '100%',
+                          background: p.passRate >= 75 ? '#10B981' : '#F59E0B',
+                          borderRadius: '3px'
+                        }} />
+                      </div>
+                      <span style={{ fontSize: '0.75rem', fontWeight: 800, color: p.passRate >= 75 ? '#059669' : '#D97706' }}>
+                        {p.passRate}%
+                      </span>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </div>
 
       {/* 5. SPLIT ROW: PENDING REGISTRATIONS LIVE ACTION QUEUE + GOVERNANCE AUDIT LOGS */}

@@ -883,6 +883,189 @@ Satisfactory standing.`;
       // Second student with parsed name and 2-decimal grade
       expect(csv).toContain('"12719","SANTOS","MARIA CLARA","SANTOS, MARIA CLARA","BSIT",2,"Second","2025-2026","IT 202","2.00",3');
     });
+
+    it('Admin/Staff: paginated BSIT All Year Levels -> 2026-2027 1st Sem returns ALL matching students including those with >1000 grade rows and students with no grades', async () => {
+      // Simulate 3 BSIT students in `students` table:
+      //  - 20001 (Year 1): has 2026-2027 1st Sem grades (appearing after row 1000!)
+      //  - 20002 (Year 2): has ONLY 2025-2026 1st Sem grades (NO grades in 2026-2027 1st Sem)
+      //  - 20003 (Year 3): has NO grades at all
+      // Plus 1 BSCS student 20004 (Year 1) who must be excluded.
+      const mockStudents = [
+        { id: 's-1', student_id: '20001', full_name: 'Alpha, Student', program: 'BSIT', year_level: 1 },
+        { id: 's-2', student_id: '20002', full_name: 'Beta, NoTermGrades', program: 'BSIT', year_level: 2 },
+        { id: 's-3', student_id: '20003', full_name: 'Gamma, NoGradesEver', program: 'BSIT', year_level: 3 },
+        { id: 's-4', student_id: '20004', full_name: 'Delta, OtherCourse', program: 'BSCS', year_level: 1 }
+      ];
+
+      // Create >1,000 grade rows so an unpaginated query would drop the tail rows
+      const mockGrades = [];
+      for (let i = 1; i <= 1050; i++) {
+        mockGrades.push({
+          id: i,
+          student_id: `9${String(i).padStart(4, '0')}`,
+          full_name: `Legacy, Student ${i}`,
+          course: 'BSIT',
+          year_level: 1,
+          semester: 'First',
+          academic_year: '2024-2025',
+          subject: 'CC 101',
+          grade: 1.75,
+          units: 3
+        });
+      }
+      // Rows past the 1,000-row mark for 2026-2027 First Sem
+      mockGrades.push(
+        { id: 1051, student_id: '20001', full_name: 'Alpha, Student', course: 'BSIT', year_level: 1, semester: 'First', academic_year: '2026-2027', subject: 'CC 101', grade: 1.5, units: 3 },
+        { id: 1052, student_id: '20005', full_name: 'Epsilon, GradeOnlyStudent', course: 'BSIT', year_level: 4, semester: 'First', academic_year: '2026-2027', subject: 'IT 401', grade: 1.25, units: 3 },
+        { id: 1053, student_id: '20002', full_name: 'Beta, NoTermGrades', course: 'BSIT', year_level: 2, semester: 'First', academic_year: '2025-2026', subject: 'IT 201', grade: 2.0, units: 3 }
+      );
+
+      const createPaginatedBuilder = (rows) => {
+        const filters = [];
+        const builder = {
+          eq(col, val) {
+            filters.push((r) => String(r[col] ?? '') === String(val));
+            return builder;
+          },
+          in(col, vals) {
+            filters.push((r) => vals.includes(r[col]));
+            return builder;
+          },
+          order() {
+            return builder;
+          },
+          or() {
+            return { limit: () => ({ data: [] }) };
+          },
+          ilike() {
+            return { limit: () => ({ data: [] }) };
+          },
+          limit(n) {
+            const matched = rows.filter((r) => filters.every((fn) => fn(r)));
+            return { data: matched.slice(0, Math.min(n, 1000)), error: null };
+          },
+          range(from, to) {
+            const matched = rows.filter((r) => filters.every((fn) => fn(r)));
+            // Enforce PostgREST 1000-row max per request
+            const cappedTo = Math.min(to, from + 999);
+            return { data: matched.slice(from, cappedTo + 1), error: null };
+          },
+          then(resolve) {
+            const matched = rows.filter((r) => filters.every((fn) => fn(r)));
+            // Simulate PostgREST 1000-row cap when .range() is NOT called
+            return resolve({ data: matched.slice(0, 1000), error: null });
+          }
+        };
+        return builder;
+      };
+
+      const mockSupabase = {
+        from: (table) => ({
+          select: () => {
+            if (table === 'students') return createPaginatedBuilder(mockStudents);
+            if (table === 'grade_records') return createPaginatedBuilder(mockGrades);
+            if (table === 'settings') return createPaginatedBuilder([{ key: 'activeAcademicYear', value: '2026-2027' }]);
+            return createPaginatedBuilder([]);
+          },
+          insert: () => ({ data: [] })
+        })
+      };
+
+      const adminUser = { id: 'admin-1', role: 'registrar_admin', full_name: 'Registrar Admin' };
+      const callBot = async (query, history = []) => {
+        let out = null;
+        await queryChatbot(
+          { body: { query, history }, user: adminUser },
+          { status() { return this; }, json(d) { out = d; return d; } },
+          mockSupabase
+        );
+        return out;
+      };
+
+      // Turn 1: Ask for BSIT records
+      const turn1 = await callBot('give me all the records of bsit student', []);
+      expect(turn1.student_action?.pending_action).toBe('clarify_cohort_details');
+      expect(turn1.follow_up_questions).toContain('All Year Levels');
+
+      const historyAfterTurn1 = [
+        { sender: 'user', text: 'give me all the records of bsit student' },
+        { sender: 'bot', text: turn1.response, student_action: turn1.student_action }
+      ];
+
+      // Turn 2: Choose All Year Levels
+      const turn2 = await callBot('All Year Levels', historyAfterTurn1);
+      expect(turn2.student_action?.pending_action).toBe('clarify_cohort_details');
+      expect(turn2.student_action?.year_level).toBe('all');
+      // Must expose ALL recorded academic years on file, not just activeAcademicYear (2026-2027)
+      expect(turn2.student_action?.available_terms).toEqual([
+        '2024-2025 1st Sem',
+        '2025-2026 1st Sem',
+        '2026-2027 1st Sem',
+        '2026-2027 2nd Sem'
+      ]);
+      expect(turn2.response).toContain('2024-2025 1st Sem');
+      expect(turn2.response).toContain('2025-2026 1st Sem');
+      expect(turn2.response).toContain('2026-2027 1st Sem');
+      expect(turn2.follow_up_questions).toContain('2024-2025 1st Sem');
+      expect(turn2.follow_up_questions).toContain('2025-2026 1st Sem');
+      expect(turn2.follow_up_questions).toContain('2026-2027 1st Sem');
+      expect(turn2.follow_up_questions).toContain('All Terms');
+
+      const historyAfterTurn2 = [
+        ...historyAfterTurn1,
+        { sender: 'user', text: 'All Year Levels' },
+        { sender: 'bot', text: turn2.response, student_action: turn2.student_action }
+      ];
+
+      // Turn 3: Choose 2026-2027 1st Sem
+      const turn3 = await callBot('2026-2027 1st Sem', historyAfterTurn2);
+      expect(turn3).not.toBeNull();
+
+      // Must include student WITH 2026-2027 1st Sem grades (past row 1000)
+      expect(turn3.response).toContain('20001');
+      expect(turn3.response).toContain('ALPHA, STUDENT');
+      expect(turn3.response).toContain('20005');
+      expect(turn3.response).toContain('EPSILON, GRADEONLYSTUDENT');
+
+      // Must ALSO include BSIT students WITHOUT grades in 2026-2027 1st Sem
+      expect(turn3.response).toContain('20002');
+      expect(turn3.response).toContain('BETA, NOTERMGRADES');
+      expect(turn3.response).toContain('20003');
+      expect(turn3.response).toContain('GAMMA, NOGRADESEVER');
+      expect(turn3.response).toContain('No grades recorded');
+
+      // Must NOT include BSCS student or 2024-2025/2025-2026 grades
+      expect(turn3.response).not.toContain('20004');
+      expect(turn3.response).not.toContain('IT 201');
+
+      // Excel export must include ALL 4 BSIT students (including those with no grades)
+      expect(turn3.file_export).not.toBeNull();
+      expect(turn3.file_export.csv_data).toContain('20001');
+      expect(turn3.file_export.csv_data).toContain('20002');
+      expect(turn3.file_export.csv_data).toContain('20003');
+      expect(turn3.file_export.csv_data).toContain('20005');
+      expect(turn3.file_export.csv_data).toContain('No grades recorded');
+
+      // Turn 3b: Choosing "All Terms" must include records from ALL academic years (not restricted to 2026-2027)
+      const turn3AllTerms = await callBot('All Terms', historyAfterTurn2);
+      expect(turn3AllTerms.response).toContain('20001');
+      expect(turn3AllTerms.response).toContain('20002');
+      expect(turn3AllTerms.response).toContain('20003');
+      expect(turn3AllTerms.file_export.csv_data).toContain('2024-2025');
+      expect(turn3AllTerms.file_export.csv_data).toContain('2025-2026');
+      expect(turn3AllTerms.file_export.csv_data).toContain('2026-2027');
+
+      // Turn 3c: Choosing a term with 0 encoded grades (2026-2027 2nd Sem) must still show all BSIT students
+      const turn3EmptyTerm = await callBot('2026-2027 2nd Sem', historyAfterTurn2);
+      expect(turn3EmptyTerm.response).toContain('20001');
+      expect(turn3EmptyTerm.response).toContain('20002');
+      expect(turn3EmptyTerm.response).toContain('20003');
+      expect(turn3EmptyTerm.response).toContain('No grades recorded');
+      expect(turn3EmptyTerm.file_export).not.toBeNull();
+      expect(turn3EmptyTerm.file_export.csv_data).toContain('20001');
+      expect(turn3EmptyTerm.file_export.csv_data).toContain('20002');
+      expect(turn3EmptyTerm.file_export.csv_data).toContain('20003');
+    });
   });
 });
 

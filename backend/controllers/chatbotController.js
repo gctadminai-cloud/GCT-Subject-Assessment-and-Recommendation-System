@@ -1951,6 +1951,36 @@ function parseCohortFilter(query) {
 }
 
 /**
+ * Fetches all rows from a Supabase query by paginating in chunks of `pageSize`
+ * to bypass PostgREST's default 1,000-row cap, while remaining compatible with
+ * lightweight unit-test mocks that do not implement `.range()`.
+ */
+async function fetchAllRows(buildQuery, pageSize = 1000) {
+  const probe = buildQuery();
+  if (probe && typeof probe.range === 'function') {
+    const all = [];
+    let from = 0;
+    while (true) {
+      let q = buildQuery();
+      if (typeof q.order === 'function') {
+        q = q.order('id', { ascending: true });
+      }
+      q = q.range(from, from + pageSize - 1);
+      const { data, error } = await q;
+      if (error) throw error;
+      if (!data || data.length === 0) break;
+      all.push(...data);
+      if (data.length < pageSize) break;
+      from += pageSize;
+    }
+    return all;
+  }
+  const { data, error } = await probe;
+  if (error) throw error;
+  return data || [];
+}
+
+/**
  * Resolves cohort filter context from the current query and conversational history,
  * preserving program, year level, semester, academic year, and cohort type across multi-turn exchanges.
  */
@@ -1963,13 +1993,24 @@ function extractCohortContext(query, history = []) {
   let semester = current.semester;
   let isGroupByProgram = current.isGroupByProgram;
   let academicYear = current.academicYear;
+  let activeAcademicYearHint = null;
   let hadCohortInHistory = false;
 
-  if (Array.isArray(history) && history.length > 0) {
+  const lastTurn = Array.isArray(history) && history.length > 0 ? history[history.length - 1] : null;
+  const lastAct = lastTurn ? (lastTurn.student_action || lastTurn.studentAction || lastTurn) : null;
+  const isFreshCohortQueryAfterCompletedTurn = Boolean(
+    current.isCohortQuery &&
+    lastTurn &&
+    (lastTurn.sender !== 'user' && lastTurn.role !== 'user') &&
+    lastAct?.pending_action !== 'clarify_cohort_details'
+  );
+
+  if (!isFreshCohortQueryAfterCompletedTurn && Array.isArray(history) && history.length > 0) {
     for (let i = history.length - 1; i >= 0; i--) {
       const turn = history[i];
       if (!turn) continue;
 
+      const isUserTurn = turn.sender === 'user' || turn.role === 'user';
       const act = turn.student_action || turn.studentAction || turn;
 
       if (act) {
@@ -1985,8 +2026,11 @@ function extractCohortContext(query, history = []) {
         if (semester === null && act.semester != null) {
           semester = act.semester;
         }
-        if (!academicYear && act.active_academic_year) {
-          academicYear = act.active_academic_year;
+        if (!academicYear && act.academic_year) {
+          academicYear = act.academic_year;
+        }
+        if (!activeAcademicYearHint && act.active_academic_year) {
+          activeAcademicYearHint = act.active_academic_year;
         }
         if (!isGroupByProgram && act.is_group_by_program) {
           isGroupByProgram = true;
@@ -1998,7 +2042,7 @@ function extractCohortContext(query, history = []) {
 
       const text = String(turn.text || turn.content || '').trim();
       if (text) {
-        if (!academicYear) {
+        if (isUserTurn && !academicYear) {
           const ayM = text.match(/\b((?:19|20)\d{2}-(?:19|20)\d{2})\b/);
           if (ayM) academicYear = ayM[1];
         }
@@ -2038,6 +2082,11 @@ function extractCohortContext(query, history = []) {
     }
   }
 
+  // If user explicitly chose "All Terms" without specifying an academic year, do not restrict by AY
+  if (current.semester === 'all' && !current.academicYear) {
+    academicYear = null;
+  }
+
   // If previous turn had cohort flow and current query is an answer
   const isCohortQuery = current.isCohortQuery ||
     (hadCohortInHistory && (
@@ -2054,7 +2103,8 @@ function extractCohortContext(query, history = []) {
     program,
     semester,
     isGroupByProgram,
-    academicYear
+    academicYear,
+    activeAcademicYearHint
   };
 }
 
@@ -2171,7 +2221,11 @@ function generateCohortGradesCsv(gradeRows, title = 'GCT_ALL_GRADES_Complete_Rec
 
     let semStr = 'First';
     const rawSem = String(r.semester || r.semester_name || r.term || '').toLowerCase();
-    if (rawSem.includes('summer') || rawSem === '3') {
+    if (rawSem === 'all' || rawSem === 'all terms') {
+      semStr = 'All';
+    } else if (rawSem === 'n/a' || rawSem === '—') {
+      semStr = 'N/A';
+    } else if (rawSem.includes('summer') || rawSem === '3') {
       semStr = 'Summer';
     } else if (rawSem.includes('2') || rawSem.includes('second')) {
       semStr = 'Second';
@@ -2179,9 +2233,10 @@ function generateCohortGradesCsv(gradeRows, title = 'GCT_ALL_GRADES_Complete_Rec
       semStr = 'First';
     }
 
-    const academicYear = String(r.academic_year || r.academicYear || (r.term && r.term.match(/\d{4}-\d{4}/)?.[0]) || '2025-2026').trim();
+    const rawAy = r.academic_year || r.academicYear || (r.term && r.term.match(/\d{4}-\d{4}/)?.[0]);
+    const academicYear = String(rawAy || '2025-2026').trim();
     const subject = String(r.subject || r.subject_code || r.code || 'N/A').trim();
-    const units = Number(r.units) || 3;
+    const units = (r.units !== null && r.units !== undefined && r.units !== '') ? Number(r.units) : 3;
 
     lines.push([
       `"${sid.replace(/"/g, '""')}"`,
@@ -2234,13 +2289,13 @@ function buildCurriculumTableMarkdown(subjects, max = 20) {
 /**
  * Build Markdown table for student grade summaries in cohort
  */
-function buildCohortGradesSummaryTableMarkdown(studentSummaries, max = 20) {
-  const display = (studentSummaries || []).slice(0, max);
+function buildCohortGradesSummaryTableMarkdown(studentSummaries, max = 500) {
+  const display = max === Infinity ? (studentSummaries || []) : (studentSummaries || []).slice(0, max);
   if (display.length === 0) {
     return [
-      '| Student ID | Full Name | Program | Year Level | GWA | Passed Units | Deficiencies | Standing |',
-      '| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |',
-      '| — | No grade records found | — | — | — | — | — | — |'
+      '| Student ID | Full Name | Program | Year Level | Subjects | GWA | Passed Units | Deficiencies | Status |',
+      '| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |',
+      '| — | No matching students found | — | — | 0 | — | 0 | 0 | — |'
     ].join('\n');
   }
 
@@ -2249,16 +2304,20 @@ function buildCohortGradesSummaryTableMarkdown(studentSummaries, max = 20) {
     const name = String(s.full_name || s.name || 'Student').replace(/\|/g, '-').trim();
     const prog = s.program || 'BSIT';
     const yl = s.year_level || 1;
-    const gwa = s.gwa || 'N/A';
+    const subjectCount = Array.isArray(s.grades) ? s.grades.length : (s.subjectCount || 0);
+    const hasGrades = subjectCount > 0;
+    const gwa = hasGrades ? (s.gwa || 'N/A') : 'N/A';
     const passed = s.passedUnits || 0;
     const failed = s.failedCount || 0;
-    const standing = failed > 0 ? `${failed} deficiency` : 'Regular';
-    return `| \`${id}\` | **${name}** | ${prog} | Year ${yl} | **${gwa}** | ${passed} | ${failed} | ${standing} |`;
+    const standing = !hasGrades
+      ? 'No grades recorded'
+      : (failed > 0 ? `${failed} deficiency` : 'Regular');
+    return `| \`${id}\` | **${name}** | ${prog} | Year ${yl} | ${subjectCount} | **${gwa}** | ${passed} | ${failed} | ${standing} |`;
   });
 
   return [
-    '| Student ID | Full Name | Program | Year Level | GWA | Passed Units | Deficiencies | Standing |',
-    '| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |',
+    '| Student ID | Full Name | Program | Year Level | Subjects | GWA | Passed Units | Deficiencies | Status |',
+    '| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |',
     ...rows
   ].join('\n');
 }
@@ -3501,7 +3560,7 @@ Would you like to explore specific prerequisite dependencies for these upcoming 
         let cohortFilter = extractCohortContext(query, history);
 
         // Determine active academic year from settings or cohort context
-        let activeAcademicYear = cohortFilter.academicYear || '2025-2026';
+        let activeAcademicYear = cohortFilter.academicYear || cohortFilter.activeAcademicYearHint || '2025-2026';
         try {
           const { data: sData } = await db.from('settings').select('key, value').in('key', ['activeAcademicYear', 'active_academic_year']);
           if (sData?.[0]?.value && !cohortFilter.academicYear) {
@@ -3627,28 +3686,113 @@ Would you like to explore specific prerequisite dependencies for these upcoming 
               follow_up_questions: ['1st Year', '2nd Year', '3rd Year', '4th Year', 'All Year Levels']
             });
           } else {
-            // Missing SEMESTER (Clarify which semester under the active Academic Year)
+            // Missing SEMESTER: Discover ALL available academic years & terms on file for this cohort
             const progText = cohortFilter.program || 'BSIT';
             const ylText = cohortFilter.yearLevel === 'all'
               ? (isTagalog ? 'Lahat ng Taon' : 'All Year Levels')
               : (cohortFilter.yearLevel ? `${cohortFilter.yearLevel === 1 ? '1st' : cohortFilter.yearLevel === 2 ? '2nd' : cohortFilter.yearLevel === 3 ? '3rd' : `${cohortFilter.yearLevel}th`} Year` : '1st Year');
 
-            const termOption1 = `${activeAcademicYear} 1st Sem (${ylText} • 1st Sem)`;
-            const termOption2 = `${activeAcademicYear} 2nd Sem (${ylText} • 2nd Sem)`;
+            const termMap = new Map();
+            const addTermOption = (ayRaw, semRaw) => {
+              const ay = String(ayRaw || '').trim();
+              if (!/^\d{4}-\d{4}$/.test(ay)) return;
+              const s = String(semRaw || '').toLowerCase().trim();
+              let semKey = '1';
+              let semShort = '1st Sem';
+              if (s.includes('summer') || s.includes('midyear') || s === '3') {
+                semKey = 'summer';
+                semShort = 'Summer';
+              } else if (s.includes('2') || s.includes('second')) {
+                semKey = '2';
+                semShort = '2nd Sem';
+              }
+              const key = `${ay}::${semKey}`;
+              if (!termMap.has(key)) {
+                termMap.set(key, {
+                  ay,
+                  semKey,
+                  semShort,
+                  label: `${ay} ${semShort}`
+                });
+              }
+            };
+
+            if (cohortFilter.cohortType === 'grades') {
+              try {
+                const grTermRows = await fetchAllRows(() => {
+                  let q = db.from('grade_records').select('id, academic_year, semester, course, year_level');
+                  if (cohortFilter.program) {
+                    q = q.eq('course', cohortFilter.program);
+                  }
+                  if (cohortFilter.yearLevel && cohortFilter.yearLevel !== 'all') {
+                    q = q.eq('year_level', Number(cohortFilter.yearLevel));
+                  }
+                  return q;
+                });
+                for (const r of (grTermRows || [])) {
+                  if (cohortFilter.program) {
+                    const rCourse = String(r.course || '').trim().toUpperCase();
+                    if (rCourse && rCourse !== cohortFilter.program.toUpperCase() && !rCourse.startsWith(cohortFilter.program.toUpperCase())) {
+                      continue;
+                    }
+                  }
+                  if (cohortFilter.yearLevel && cohortFilter.yearLevel !== 'all') {
+                    const rYr = Number(r.year_level || 0);
+                    if (rYr && rYr !== Number(cohortFilter.yearLevel)) continue;
+                  }
+                  addTermOption(r.academic_year, r.semester);
+                }
+              } catch (e) {
+                // Ignore term discovery error and fall back to activeAcademicYear
+              }
+
+              try {
+                const arTermRows = await fetchAllRows(() => db.from('academic_records').select('id, term, year_level'));
+                for (const r of (arTermRows || [])) {
+                  if (cohortFilter.yearLevel && cohortFilter.yearLevel !== 'all') {
+                    const rYr = Number(r.year_level || 0);
+                    if (rYr && rYr !== Number(cohortFilter.yearLevel)) continue;
+                  }
+                  const tStr = String(r.term || '');
+                  const ayMatch = tStr.match(/\b(\d{4}-\d{4})\b/);
+                  if (ayMatch) {
+                    addTermOption(ayMatch[1], tStr);
+                  }
+                }
+              } catch (e) {
+                // Ignore if academic_records is unavailable
+              }
+            }
+
+            // Ensure the active Academic Year's 1st & 2nd Sem are always present
+            addTermOption(activeAcademicYear, '1');
+            addTermOption(activeAcademicYear, '2');
+
+            const semOrder = { '1': 1, '2': 2, 'summer': 3 };
+            const sortedTermEntries = Array.from(termMap.values()).sort((a, b) => {
+              const startA = parseInt(a.ay.split('-')[0] || '0', 10);
+              const startB = parseInt(b.ay.split('-')[0] || '0', 10);
+              if (startA !== startB) return startA - startB;
+              return (semOrder[a.semKey] || 9) - (semOrder[b.semKey] || 9);
+            });
+
+            const availableTerms = sortedTermEntries.map(t => t.label);
+            const termBullets = sortedTermEntries
+              .map(t => `• ${t.label} (${ylText} • ${t.semShort})`)
+              .join('\n');
+            const exampleTerm = availableTerms[availableTerms.length - 2] || availableTerms[0] || `${activeAcademicYear} 1st Sem`;
 
             assistantResponse = isTagalog
               ? `Aling academic term o semestre ang nais ninyong makitang marka para sa **${progText} (${ylText})**?\n\n` +
                 `**Mga nakatalang termino sa academic records para sa cohort na ito:**\n` +
-                `• ${termOption1}\n` +
-                `• ${termOption2}\n` +
+                `${termBullets}\n` +
                 `• Lahat ng Termino / Cumulative Grade Sheet\n\n` +
-                `*Pakisabi kung aling termino (halimbawa: "${activeAcademicYear} 1st Sem" o "All Terms") upang maihanda ang opisyal na grade sheet.*`
+                `*Pakisabi kung aling termino (halimbawa: "${exampleTerm}" o "All Terms") upang maihanda ang opisyal na grade sheet.*`
               : `Which academic term or semester's grades would you like to review for **${progText} (${ylText})**?\n\n` +
                 `**Recorded terms available on file for this cohort:**\n` +
-                `• ${termOption1}\n` +
-                `• ${termOption2}\n` +
+                `${termBullets}\n` +
                 `• All Terms / Cumulative Grade Sheet\n\n` +
-                `*Please reply with your preferred term (for example: "${activeAcademicYear} 1st Sem" or "All Terms") to view the official grade sheet.*`;
+                `*Please reply with your preferred term (for example: "${exampleTerm}" or "All Terms") to view the official grade sheet.*`;
 
             studentAction = {
               pending_action: 'clarify_cohort_details',
@@ -3658,10 +3802,7 @@ Would you like to explore specific prerequisite dependencies for these upcoming 
               semester: cohortFilter.semester || undefined,
               is_group_by_program: cohortFilter.isGroupByProgram || undefined,
               active_academic_year: activeAcademicYear,
-              available_terms: [
-                `${activeAcademicYear} 1st Sem`,
-                `${activeAcademicYear} 2nd Sem`
-              ]
+              available_terms: availableTerms
             };
 
             return res.json({
@@ -3673,25 +3814,19 @@ Would you like to explore specific prerequisite dependencies for these upcoming 
               file_export: null,
               student_action: studentAction,
               follow_up_questions: [
-                `${activeAcademicYear} 1st Sem`,
-                `${activeAcademicYear} 2nd Sem`,
+                ...availableTerms,
                 userIsTagalog ? 'Lahat ng Termino' : 'All Terms'
               ]
             });
           }
         } else {
           // Details are COMPLETE!
-          let { data: stData, error: stErr } = await db.from('students').select('*').limit(2000);
-          if (stErr || !stData || stData.length === 0) {
-            if (stErr) console.warn('Students directory query notice, checking fallback select(*):', stErr.message);
-            try {
-              const { data: fallbackData } = await db.from('students').select('*');
-              if (fallbackData && fallbackData.length > 0) {
-                stData = fallbackData;
-              }
-            } catch (fbErr) {}
+          let rawStudents = [];
+          try {
+            rawStudents = await fetchAllRows(() => db.from('students').select('*'));
+          } catch (stErr) {
+            console.warn('Students directory query notice:', stErr.message);
           }
-          const rawStudents = stData || [];
           const totalInDb = rawStudents.length;
 
           // Sort reliably in memory by program, year level, and student ID
@@ -3894,79 +4029,164 @@ Would you like to explore specific prerequisite dependencies for these upcoming 
           }
           // BRANCH B: COHORT GRADE RECORDS (Matches official Academic Records / ALL GRADES structure)
           else if (cohortFilter.cohortType === 'grades') {
-            // Build lookup of students in cohort to enrich grade records with full profiles
+            const normalizeSid = (val) =>
+              String(val || '')
+                .trim()
+                .replace(/^student-/i, '')
+                .replace(/^acc-/i, '')
+                .replace(/^gct-/i, '')
+                .toLowerCase();
+
+            // Build lookup of ALL students in db (for enrichment) and students matching cohort filter
+            const allStudentsBySid = new Map();
+            for (const st of allStudents) {
+              const cleanSid = normalizeSid(st.student_id || st.id);
+              if (cleanSid && !allStudentsBySid.has(cleanSid)) {
+                allStudentsBySid.set(cleanSid, st);
+              }
+            }
+
             const cohortStudentMap = new Map();
             for (const st of filtered) {
               const sid = String(st.student_id || st.id || '').trim();
-              const cleanSid = sid.replace(/^student-/i, '').replace(/^acc-/i, '').replace(/^gct-/i, '').toLowerCase();
+              const cleanSid = normalizeSid(sid);
               if (sid) cohortStudentMap.set(sid.toLowerCase(), st);
               if (cleanSid) cohortStudentMap.set(cleanSid, st);
             }
 
-            // Query grade_records with fallback and cross-referencing to ensure complete dataset
+            // Determine strict target Academic Year filter:
+            // - Explicit academicYear (e.g. "2026-2027 1st Sem") always filters to that AY.
+            // - Specific semester without AY (e.g. "1st Sem") scopes to activeAcademicYear.
+            // - "All Terms" without an explicit AY keeps targetAyFilter = null (all academic years).
+            const explicitAyFilter = cohortFilter.academicYear ? String(cohortFilter.academicYear).trim() : null;
+            const targetAyFilter = explicitAyFilter || (cohortFilter.semester && cohortFilter.semester !== 'all' ? activeAcademicYear : null);
+            const targetAyDisplay = targetAyFilter || (userIsTagalog ? 'Lahat ng Academic Year' : 'All Academic Years');
+
+            // Paginate through grade_records so >1,000 rows (e.g. 2026-2027 entries) are never truncated
             let rawGradeRows = [];
             try {
-              let grQuery = db.from('grade_records').select('*');
-              if (cohortFilter.program) {
-                grQuery = grQuery.eq('course', cohortFilter.program);
-              }
-              if (cohortFilter.yearLevel && cohortFilter.yearLevel !== 'all') {
-                grQuery = grQuery.eq('year_level', Number(cohortFilter.yearLevel));
-              }
-              const { data: grData, error: grErr } = await grQuery;
+              const grData = await fetchAllRows(() => {
+                let grQuery = db.from('grade_records').select('*');
+                if (cohortFilter.program) {
+                  grQuery = grQuery.eq('course', cohortFilter.program);
+                }
+                if (cohortFilter.yearLevel && cohortFilter.yearLevel !== 'all') {
+                  grQuery = grQuery.eq('year_level', Number(cohortFilter.yearLevel));
+                }
+                if (targetAyFilter) {
+                  grQuery = grQuery.eq('academic_year', targetAyFilter);
+                }
+                return grQuery;
+              });
               if (grData && grData.length > 0) {
                 rawGradeRows.push(...grData);
-              }
-
-              // Cross-reference: if cohort filtered students have records by student_id not captured above
-              if (filtered.length > 0 && rawGradeRows.length < filtered.length) {
-                const sids = filtered.map(s => String(s.student_id || s.id || '').trim()).filter(Boolean);
-                if (sids.length > 0 && sids.length <= 200) {
-                  const { data: bySidData } = await db.from('grade_records').select('*').in('student_id', sids);
-                  if (bySidData && bySidData.length > 0) {
-                    const existingKeys = new Set(rawGradeRows.map(g => `${g.id || ''}-${g.student_id}-${g.subject}`));
-                    for (const bg of bySidData) {
-                      const key = `${bg.id || ''}-${bg.student_id}-${bg.subject}`;
-                      if (!existingKeys.has(key)) {
-                        existingKeys.add(key);
-                        rawGradeRows.push(bg);
-                      }
-                    }
-                  }
-                }
               }
             } catch (err) {
               console.warn('Grade records query notice:', err.message);
             }
 
-            // Check if activeAcademicYear has matching records in rawGradeRows
-            const hasActiveAyRecords = rawGradeRows.some(g => String(g.academic_year || (g.term && g.term.match(/\d{4}-\d{4}/)?.[0]) || '').includes(activeAcademicYear));
-            const targetAy = hasActiveAyRecords ? activeAcademicYear : (rawGradeRows[0]?.academic_year || activeAcademicYear);
-
-            // Filter rawGradeRows by active academic year and requested semester
-            let matchedRawRows = rawGradeRows;
-            if (hasActiveAyRecords) {
-              matchedRawRows = matchedRawRows.filter(g => String(g.academic_year || (g.term && g.term.match(/\d{4}-\d{4}/)?.[0]) || '').includes(targetAy));
+            // Also fetch manual/updated entries from academic_records (paginated) and merge
+            let rawAcademicRows = [];
+            try {
+              const arData = await fetchAllRows(() => db.from('academic_records').select('*'));
+              if (arData && arData.length > 0) {
+                rawAcademicRows = arData;
+              }
+            } catch (err) {
+              // Ignore if table/mock does not support academic_records
             }
-            if (cohortFilter.semester && cohortFilter.semester !== 'all') {
-              matchedRawRows = matchedRawRows.filter(g => {
-                const sStr = String(g.semester || g.semester_name || g.term || '').toLowerCase();
-                if (cohortFilter.semester === 1) {
-                  return sStr.includes('first') || sStr === '1' || sStr === '1st' || sStr.includes('1st');
-                } else if (cohortFilter.semester === 2) {
-                  return sStr.includes('second') || sStr === '2' || sStr === '2nd' || sStr.includes('2nd');
-                } else if (cohortFilter.semester === 'summer') {
-                  return sStr.includes('summer') || sStr === '3';
+
+            // Helper to check semester match
+            const matchesCohortSemester = (row) => {
+              if (!cohortFilter.semester || cohortFilter.semester === 'all') return true;
+              const sStr = String(row.semester || row.semester_name || row.term || '').toLowerCase();
+              if (cohortFilter.semester === 1) {
+                return (sStr.includes('first') || sStr === '1' || sStr === '1st' || sStr.includes('1st')) && !sStr.includes('2nd') && !sStr.includes('second');
+              } else if (cohortFilter.semester === 2) {
+                return sStr.includes('second') || sStr === '2' || sStr === '2nd' || sStr.includes('2nd');
+              } else if (cohortFilter.semester === 'summer') {
+                return sStr.includes('summer') || sStr.includes('midyear') || sStr === '3';
+              }
+              return true;
+            };
+
+            const extractRowAy = (row) => String(row.academic_year || (row.term && String(row.term).match(/\d{4}-\d{4}/)?.[0]) || '').trim();
+
+            // Filter grade_records strictly by program, yearLevel, academicYear, and semester
+            let matchedRawRows = rawGradeRows.filter(g => {
+              if (cohortFilter.program) {
+                const gCourse = String(g.course || g.program || '').trim().toUpperCase();
+                if (gCourse && gCourse !== cohortFilter.program.toUpperCase() && !gCourse.startsWith(cohortFilter.program.toUpperCase())) {
+                  return false;
                 }
-                return true;
-              });
+              }
+              if (cohortFilter.yearLevel && cohortFilter.yearLevel !== 'all') {
+                const gYear = Number(g.year_level || 0);
+                if (gYear && gYear !== Number(cohortFilter.yearLevel)) {
+                  return false;
+                }
+              }
+              if (targetAyFilter) {
+                const rowAy = extractRowAy(g);
+                if (!rowAy.includes(targetAyFilter)) {
+                  return false;
+                }
+              }
+              return matchesCohortSemester(g);
+            });
+
+            // Merge matching academic_records rows (deduplicating against grade_records)
+            const mergedGradeKeys = new Set(
+              matchedRawRows.map(g => {
+                const cSid = normalizeSid(g.student_id);
+                const cSubj = normalizeSubjCode(g.subject || g.subject_code || g.code || '');
+                const cAy = extractRowAy(g);
+                const cSem = String(g.semester || g.term || '').toLowerCase().includes('2') ? '2' : (String(g.semester || g.term || '').toLowerCase().includes('summer') ? 'summer' : '1');
+                return `${cSid}::${cSubj}::${cAy}::${cSem}`;
+              })
+            );
+
+            for (const ar of rawAcademicRows) {
+              const arCleanSid = normalizeSid(ar.student_id);
+              if (!arCleanSid) continue;
+              const matchedStudent = cohortStudentMap.get(arCleanSid) || allStudentsBySid.get(arCleanSid);
+              const arCourse = String(ar.course || matchedStudent?.program || '').trim().toUpperCase();
+
+              if (cohortFilter.program && (!arCourse || (arCourse !== cohortFilter.program.toUpperCase() && !arCourse.startsWith(cohortFilter.program.toUpperCase())))) {
+                continue;
+              }
+              const arYear = Number(ar.year_level || matchedStudent?.year_level || matchedStudent?.year || 0);
+              if (cohortFilter.yearLevel && cohortFilter.yearLevel !== 'all' && arYear !== Number(cohortFilter.yearLevel)) {
+                continue;
+              }
+              if (targetAyFilter) {
+                const rowAy = extractRowAy(ar);
+                if (!rowAy.includes(targetAyFilter)) continue;
+              }
+              if (!matchesCohortSemester(ar)) continue;
+
+              const cSubj = normalizeSubjCode(ar.subject_id || ar.subject || ar.code || '');
+              const cAy = extractRowAy(ar);
+              const cSem = String(ar.semester || ar.term || '').toLowerCase().includes('2') ? '2' : (String(ar.semester || ar.term || '').toLowerCase().includes('summer') ? 'summer' : '1');
+              const key = `${arCleanSid}::${cSubj}::${cAy}::${cSem}`;
+              if (!mergedGradeKeys.has(key)) {
+                mergedGradeKeys.add(key);
+                matchedRawRows.push({
+                  ...ar,
+                  subject: ar.subject || ar.subject_id || ar.code,
+                  course: arCourse || cohortFilter.program || 'BSIT',
+                  full_name: ar.studentName || ar.full_name || matchedStudent?.full_name || matchedStudent?.name,
+                  year_level: arYear || 1,
+                  academic_year: cAy || targetAyFilter || activeAcademicYear
+                });
+              }
             }
 
             // Enrich all grade rows to strictly match official CompleteGradeRow institutional format
             const gradeRows = matchedRawRows.map(g => {
               const gSid = String(g.student_id || '').trim();
-              const gCleanSid = gSid.replace(/^student-/i, '').replace(/^acc-/i, '').replace(/^gct-/i, '').toLowerCase();
-              const matchedStudent = cohortStudentMap.get(gSid.toLowerCase()) || cohortStudentMap.get(gCleanSid);
+              const gCleanSid = normalizeSid(gSid);
+              const matchedStudent = cohortStudentMap.get(gSid.toLowerCase()) || cohortStudentMap.get(gCleanSid) || allStudentsBySid.get(gCleanSid);
 
               const parsedName = parseNameParts(g.full_name || matchedStudent?.full_name || matchedStudent?.name || `${g.last_name || ''}, ${g.first_name || ''}`);
               const lastName = String(g.last_name || parsedName.lastName).trim();
@@ -3986,7 +4206,7 @@ Would you like to explore specific prerequisite dependencies for these upcoming 
                 semStr = 'First';
               }
 
-              const academicYear = String(g.academic_year || (g.term && g.term.match(/\d{4}-\d{4}/)?.[0]) || targetAy).trim();
+              const academicYear = String(g.academic_year || (g.term && g.term.match(/\d{4}-\d{4}/)?.[0]) || targetAyFilter || activeAcademicYear).trim();
               const subject = String(g.subject || g.subject_code || g.code || 'N/A').trim();
               const units = Number(g.units) || 3;
 
@@ -4024,17 +4244,22 @@ Would you like to explore specific prerequisite dependencies for these upcoming 
               return semA.localeCompare(semB);
             });
 
-            // Group by student for Markdown summary table
+            // Build complete studentMap starting with ALL matching students in `students` table
+            // so students WITHOUT grades for the chosen term are ALWAYS included!
             const studentMap = new Map();
-            for (const g of gradeRows) {
-              const sid = String(g.student_id || '').trim();
-              if (!sid) continue;
-              if (!studentMap.has(sid)) {
-                studentMap.set(sid, {
-                  student_id: sid,
-                  full_name: g.full_name || `${g.last_name || ''}, ${g.first_name || ''}`.trim() || 'Student',
-                  program: g.course || cohortFilter.program || 'BSIT',
-                  year_level: g.year_level || cohortFilter.yearLevel || 1,
+            for (const st of filtered) {
+              const sid = String(st.student_id || st.id || '').trim();
+              const cleanSid = normalizeSid(sid);
+              if (!cleanSid) continue;
+              if (!studentMap.has(cleanSid)) {
+                const parsedName = parseNameParts(st.full_name || st.name || sid);
+                studentMap.set(cleanSid, {
+                  student_id: sid.replace(/^student-/i, '').replace(/^acc-/i, '').trim() || sid,
+                  last_name: parsedName.lastName,
+                  first_name: parsedName.firstName,
+                  full_name: parsedName.displayName || String(st.full_name || st.name || 'Student').trim(),
+                  program: String(st.program || cohortFilter.program || 'BSIT').trim().toUpperCase(),
+                  year_level: Number(st.year_level || st.year || (cohortFilter.yearLevel !== 'all' ? cohortFilter.yearLevel : 1)) || 1,
                   totalUnits: 0,
                   totalGradePoints: 0,
                   passedUnits: 0,
@@ -4044,7 +4269,31 @@ Would you like to explore specific prerequisite dependencies for these upcoming 
                   grades: []
                 });
               }
-              const entry = studentMap.get(sid);
+            }
+
+            // Merge grade rows into studentMap (also adding any students present in matched grade records)
+            for (const g of gradeRows) {
+              const sid = String(g.student_id || '').trim();
+              const cleanSid = normalizeSid(sid);
+              if (!cleanSid) continue;
+              if (!studentMap.has(cleanSid)) {
+                studentMap.set(cleanSid, {
+                  student_id: sid,
+                  last_name: g.last_name || '',
+                  first_name: g.first_name || '',
+                  full_name: g.full_name || `${g.last_name || ''}, ${g.first_name || ''}`.trim() || 'Student',
+                  program: g.course || cohortFilter.program || 'BSIT',
+                  year_level: g.year_level || (cohortFilter.yearLevel !== 'all' ? cohortFilter.yearLevel : 1) || 1,
+                  totalUnits: 0,
+                  totalGradePoints: 0,
+                  passedUnits: 0,
+                  failedUnits: 0,
+                  passedCount: 0,
+                  failedCount: 0,
+                  grades: []
+                });
+              }
+              const entry = studentMap.get(cleanSid);
               const u = Number(g.units) || 3;
               const rawG = Number(g.grade);
               entry.grades.push(g);
@@ -4067,15 +4316,26 @@ Would you like to explore specific prerequisite dependencies for these upcoming 
               }
             }
 
-            const studentSummaries = Array.from(studentMap.values()).map(s => {
-              const gwa = s.totalUnits > 0 ? (s.totalGradePoints / s.totalUnits).toFixed(2) : 'N/A';
-              return { ...s, gwa };
-            });
+            const studentSummaries = Array.from(studentMap.values())
+              .map(s => {
+                const gwa = s.totalUnits > 0 ? (s.totalGradePoints / s.totalUnits).toFixed(2) : 'N/A';
+                return { ...s, gwa };
+              })
+              .sort((a, b) => {
+                const yDiff = Number(a.year_level || 1) - Number(b.year_level || 1);
+                if (yDiff !== 0) return yDiff;
+                const nComp = String(a.full_name || '').localeCompare(String(b.full_name || ''));
+                if (nComp !== 0) return nComp;
+                return String(a.student_id || '').localeCompare(String(b.student_id || ''));
+              });
+
+            const studentsWithGradesCount = studentSummaries.filter(s => s.grades.length > 0).length;
+            const studentsWithoutGradesCount = studentSummaries.length - studentsWithGradesCount;
 
             let cohortTotalUnits = 0;
             let cohortGradePoints = 0;
             let cohortPassedSubs = 0;
-            let cohortTotalSubs = gradeRows.length;
+            const cohortTotalSubs = gradeRows.length;
             gradeRows.forEach(g => {
               const u = Number(g.units) || 3;
               const rawG = Number(g.grade);
@@ -4092,19 +4352,47 @@ Would you like to explore specific prerequisite dependencies for these upcoming 
             const cohortAverageGwa = cohortTotalUnits > 0 ? (cohortGradePoints / cohortTotalUnits).toFixed(2) : 'N/A';
             const cohortPassingRate = cohortTotalSubs > 0 ? `${Math.round((cohortPassedSubs / cohortTotalSubs) * 100)}%` : 'N/A';
 
+            // Include ALL matching students in CSV export (even those with no grades)
+            const placeholderSem = cohortFilter.semester === 2
+              ? 'Second'
+              : (cohortFilter.semester === 'summer' ? 'Summer' : (cohortFilter.semester === 'all' ? 'All' : 'First'));
+            const placeholderAy = targetAyFilter || 'N/A';
+            const exportGradeRows = [];
+            for (const s of studentSummaries) {
+              if (s.grades.length > 0) {
+                exportGradeRows.push(...s.grades);
+              } else {
+                exportGradeRows.push({
+                  student_id: s.student_id,
+                  last_name: s.last_name,
+                  first_name: s.first_name,
+                  full_name: s.full_name,
+                  course: s.program,
+                  year_level: s.year_level,
+                  semester: placeholderSem,
+                  academic_year: placeholderAy,
+                  subject: 'No grades recorded',
+                  grade: 'N/A',
+                  units: 0
+                });
+              }
+            }
+
             const dateStr = new Date().toISOString().slice(0, 10);
             const fileBaseName = `GCT_${programFileTag}_${yearFileTag}_${semFileTag}_ALL_GRADES_${dateStr}`;
-            const gradesCsv = generateCohortGradesCsv(gradeRows, fileBaseName);
+            const gradesCsv = generateCohortGradesCsv(exportGradeRows, fileBaseName);
 
             fileExport = {
               filename: `${fileBaseName}.xlsx`,
               format: 'excel',
               csv_data: gradesCsv,
               data: gradesCsv,
-              label: `Download ${programLabel} ${yearLabel} (${semLabel}) Complete Grade Records (${gradeRows.length} Entries) (Excel Spreadsheet)`
+              label: `Download ${programLabel} ${yearLabel} (${semLabel}) Complete Records (${studentSummaries.length} Students, ${gradeRows.length} Grade Entries) (Excel Spreadsheet)`
             };
 
-            const gradesDetailTableMarkdown = buildCohortGradesDetailTableMarkdown(gradeRows, 50);
+            const studentSummaryTableMarkdown = buildCohortGradesSummaryTableMarkdown(studentSummaries, studentSummaries.length);
+            const detailPreviewLimit = 100;
+            const gradesDetailTableMarkdown = buildCohortGradesDetailTableMarkdown(gradeRows, detailPreviewLimit);
 
             if (gradeRows.length > 0) {
               assistantResponse = userIsTagalog
@@ -4113,44 +4401,49 @@ Would you like to explore specific prerequisite dependencies for these upcoming 
                   `- **Kurso / Programa:** **${programLabel}**\n` +
                   `- **Year Level:** **${yearLabel}**\n` +
                   `- **Semestre:** **${semLabel}**\n` +
-                  `- **Kasalukuyang Academic Year:** **${targetAy}**\n` +
-                  `- **Kabuuang Estudyante:** **${studentSummaries.length}** estudyante (${gradeRows.length} grade entries)\n` +
+                  `- **Academic Year:** **${targetAyDisplay}**\n` +
+                  `- **Kabuuang Estudyante:** **${studentSummaries.length}** estudyante (**${studentsWithGradesCount}** may marka, **${studentsWithoutGradesCount}** walang naka-encode na marka)\n` +
+                  `- **Kabuuang Grade Entries:** **${gradeRows.length}** entries\n` +
                   `- **Average Cohort GWA:** **${cohortAverageGwa}**\n` +
                   `- **Passing Rate:** **${cohortPassingRate}** (${cohortPassedSubs} naipasang asignatura)\n\n` +
-                  `#### Talaan ng mga Marka (Unang 50 rekord):\n` +
+                  `#### Kumpletong Listahan ng Lahat ng Estudyante (${studentSummaries.length} estudyante):\n` +
+                  `${studentSummaryTableMarkdown}\n\n` +
+                  `#### Detalyadong Talaan ng mga Marka (${gradeRows.length > detailPreviewLimit ? `Unang ${detailPreviewLimit} sa ${gradeRows.length}` : `${gradeRows.length}`} entries):\n` +
                   `${gradesDetailTableMarkdown}\n` +
-                  (gradeRows.length > 50 ? `\n*... at ${gradeRows.length - 50} pang mga rekord sa database.*\n` : '\n') +
-                  `\n---\n*Ang buong talaan ng mga marka ay mai-da-download bilang **Excel Spreadsheet** gamit ang button sa ibaba.*\n\n` +
+                  (gradeRows.length > detailPreviewLimit ? `\n*... at ${gradeRows.length - detailPreviewLimit} pang mga grade entry ang kasama sa Excel spreadsheet download.*\n` : '\n') +
+                  `\n---\n*Ang buong talaan ng lahat ng **${studentSummaries.length}** estudyante (kasama ang walang marka) at lahat ng **${gradeRows.length}** grade entries ay mai-da-download bilang **Excel Spreadsheet** gamit ang button sa ibaba.*\n\n` +
                   `Nais mo bang makita ang mga inirerekomendang asignatura para sa susunod na semestre para sa cohort na ito, o i-filter ang mga may bagsak na subject?`
                 : `### Official Student Grade Records Report\n\n` +
                   `**Cohort Academic Performance Overview:**\n` +
                   `- **Degree Program:** **${programLabel}**\n` +
                   `- **Year Level:** **${yearLabel}**\n` +
                   `- **Semester:** **${semLabel}**\n` +
-                  `- **Current Academic Year:** **${targetAy}**\n` +
-                  `- **Total Students with Grades:** **${studentSummaries.length}** students (${gradeRows.length} grade entries)\n` +
+                  `- **Academic Year:** **${targetAyDisplay}**\n` +
+                  `- **Total Matching Students:** **${studentSummaries.length}** students (**${studentsWithGradesCount}** with grades, **${studentsWithoutGradesCount}** with no grades recorded)\n` +
+                  `- **Total Grade Entries:** **${gradeRows.length}** grade entries\n` +
                   `- **Average Cohort GWA:** **${cohortAverageGwa}**\n` +
                   `- **Passing Rate:** **${cohortPassingRate}** (${cohortPassedSubs} subjects passed)\n\n` +
-                  `#### Grade Records (First 50 entries):\n` +
+                  `#### All Matching Students (${studentSummaries.length} students):\n` +
+                  `${studentSummaryTableMarkdown}\n\n` +
+                  `#### Subject Grade Entries (${gradeRows.length > detailPreviewLimit ? `First ${detailPreviewLimit} of ${gradeRows.length}` : `${gradeRows.length}`} entries):\n` +
                   `${gradesDetailTableMarkdown}\n` +
-                  (gradeRows.length > 50 ? `\n*... and ${gradeRows.length - 50} more entries in the database.*\n` : '\n') +
-                  `\n---\n*The complete grade records dataset has been exported and is ready to download as an **Excel Spreadsheet** using the download button below.*\n\n` +
+                  (gradeRows.length > detailPreviewLimit ? `\n*... and ${gradeRows.length - detailPreviewLimit} more entries included in the Excel spreadsheet download.*\n` : '\n') +
+                  `\n---\n*The complete dataset for all **${studentSummaries.length}** students (including students with no grades) and **${gradeRows.length}** grade entries has been exported and is ready to download as an **Excel Spreadsheet** using the download button below.*\n\n` +
                   `Would you like to view the recommended subjects for next semester for this cohort, or filter students with active deficiencies?`;
             } else {
-              const rosterTable = buildStudentsTableMarkdown(filtered, 20);
               assistantResponse = userIsTagalog
                 ? `### Talaan ng Marka: ${programLabel} — ${yearLabel} (${semLabel})\n\n` +
-                  `Kasalukuyang wala pang opisyal na encoded grade records sa database para sa semestre at academic year (**${targetAy}**) na ito.\n\n` +
-                  `**Mga Rehistradong Estudyante (${filtered.length} students):**\n` +
-                  `${rosterTable}\n\n` +
-                  `*Maaari mong i-download ang roster sa Excel gamit ang button sa ibaba.*\n\n` +
-                  `Nais mo bang makita ang curriculum subject recommendations para sa taong ito, o suriin ang ibang programa?`
+                  `Kasalukuyang wala pang opisyal na encoded grade records sa database para sa **${targetAyDisplay}** (${semLabel}), ngunit narito ang lahat ng **${studentSummaries.length}** estudyanteng tumutugma sa iyong mga piniling opsyon:\n\n` +
+                  `#### Kumpletong Listahan ng Lahat ng Estudyante (${studentSummaries.length} estudyante):\n` +
+                  `${studentSummaryTableMarkdown}\n\n` +
+                  `*Maaari mong i-download ang kumpletong talaan ng lahat ng ${studentSummaries.length} estudyante sa Excel gamit ang button sa ibaba.*\n\n` +
+                  `Nais mo bang makita ang curriculum subject recommendations para sa cohort na ito, o suriin ang ibang semestre?`
                 : `### Grade Records: ${programLabel} — ${yearLabel} (${semLabel})\n\n` +
-                  `There are currently no official encoded grade sheets on file for this specific semester and academic year (**${targetAy}**) in the database.\n\n` +
-                  `**Registered Students Roster (${filtered.length} students):**\n` +
-                  `${rosterTable}\n\n` +
-                  `*You can download the student roster in Excel using the button below.*\n\n` +
-                  `Would you like to view the curriculum subject recommendations for this cohort instead?`;
+                  `There are currently no official encoded grade records on file for **${targetAyDisplay}** (${semLabel}), but here are all **${studentSummaries.length}** students matching your selected options:\n\n` +
+                  `#### All Matching Students (${studentSummaries.length} students):\n` +
+                  `${studentSummaryTableMarkdown}\n\n` +
+                  `*You can download the complete list of all ${studentSummaries.length} students in Excel using the button below.*\n\n` +
+                  `Would you like to view the curriculum subject recommendations for this cohort, or check another semester?`;
             }
 
             systemPrompt = '';
@@ -4221,7 +4514,7 @@ Would you like to explore specific prerequisite dependencies for these upcoming 
               }
             }
 
-            const rosterTableMarkdown = buildStudentsTableMarkdown(filtered, 20);
+            const rosterTableMarkdown = buildStudentsTableMarkdown(filtered, filtered.length);
 
             if (userIsTagalog) {
               assistantResponse = `### Opisyal na Talaan ng mga Rekord ng Estudyante ng GCT\n\n` +
@@ -4231,9 +4524,8 @@ Would you like to explore specific prerequisite dependencies for these upcoming 
                 `- **Filter ng Year Level:** **${yearLabel}**\n` +
                 `- **Distribusyon sa Bawat Taon:** 1st Year: **${countY1}** | 2nd Year: **${countY2}** | 3rd Year: **${countY3}** | 4th Year: **${countY4}**\n\n` +
                 programSummaryMarkdown +
-                `#### Talaan ng mga Estudyante (Unang 20 rekord):\n` +
-                `${rosterTableMarkdown}\n` +
-                (filtered.length > 20 ? `\n*... at ${filtered.length - 20} pang mga estudyante sa database.*\n` : '\n') +
+                `#### Kumpletong Talaan ng mga Estudyante (${filtered.length} rekord):\n` +
+                `${rosterTableMarkdown}\n\n` +
                 `\n---\n*Ang buong talaan ng **${filtered.length}** na estudyante ay handa nang i-download bilang **Excel Spreadsheet** gamit ang download button sa ibaba.*\n\n` +
                 `Nais mo bang i-filter ang mga estudyante ayon sa partikular na kurso, o suriin ang rekord ng isang partikular na Student ID?`;
             } else {
@@ -4244,9 +4536,8 @@ Would you like to explore specific prerequisite dependencies for these upcoming 
                 `- **Year Level Filter:** **${yearLabel}**\n` +
                 `- **Year Level Distribution:** 1st Year: **${countY1}** | 2nd Year: **${countY2}** | 3rd Year: **${countY3}** | 4th Year: **${countY4}**\n\n` +
                 programSummaryMarkdown +
-                `#### Student Roster (First 20 records):\n` +
-                `${rosterTableMarkdown}\n` +
-                (filtered.length > 20 ? `\n*... and ${filtered.length - 20} more students in the database.*\n` : '\n') +
+                `#### Complete Student Roster (${filtered.length} records):\n` +
+                `${rosterTableMarkdown}\n\n` +
                 `\n---\n*The complete dataset of **${filtered.length}** students has been exported and is ready to download as an **Excel Spreadsheet** using the download button below.*\n\n` +
                 `Would you like to filter these records by a specific degree program, or inspect the academic evaluation of an individual Student ID?`;
             }

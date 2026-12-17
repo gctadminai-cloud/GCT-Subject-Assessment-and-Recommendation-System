@@ -393,8 +393,8 @@ export const UserManagementModule: React.FC = () => {
         });
         showToast(`Student record for ${studentFormName} updated to Year ${studentFormYear} in Supabase!`, 'success');
       }
-      if (refreshStudents) await refreshStudents();
       setShowStudentModal(false);
+      if (refreshStudents) void refreshStudents();
     } catch (err: any) {
       console.error('Save Student error:', err);
       showToast(err.message || 'Failed to save student record', 'error');

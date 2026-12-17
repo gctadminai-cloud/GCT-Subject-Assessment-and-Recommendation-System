@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-describe('createStudent controller non-null id handling', () => {
+describe('createStudent controller non-null id and directory-only behavior', () => {
   let upsertedPayloads;
 
   beforeEach(() => {
@@ -34,7 +34,7 @@ describe('createStudent controller non-null id handling', () => {
     };
   });
 
-  it('supplies non-null id when inserting a new student into students and accounts', async () => {
+  it('creates a directory-only student record with non-null id and does NOT create an account in User Management by default', async () => {
     const { createStudent } = require('../controllers/studentController');
     let statusCode = 200;
     let body = null;
@@ -59,8 +59,9 @@ describe('createStudent controller non-null id handling', () => {
     expect(studentUpsert).toBeDefined();
     expect(studentUpsert.rows[0].id).toBe('student-14001');
     expect(studentUpsert.rows[0].student_id).toBe('14001');
-    expect(accountUpsert).toBeDefined();
-    expect(accountUpsert.rows[0].id).toBe('acc-14001');
+    expect(studentUpsert.rows[0].status).toBe('unregistered');
+    expect(accountUpsert).toBeUndefined();
     expect(body.student.id).toBe('student-14001');
+    expect(body.student.has_account).toBe(false);
   });
 });

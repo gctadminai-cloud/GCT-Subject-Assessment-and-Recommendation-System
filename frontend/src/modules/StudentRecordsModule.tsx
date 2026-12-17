@@ -55,6 +55,7 @@ export const StudentRecordsModule: React.FC<StudentRecordsModuleProps> = ({ onOp
   const [studentFormProgram, setStudentFormProgram] = useState('BSIT');
   const [studentFormYear, setStudentFormYear] = useState<number>(1);
   const [studentFormSchedule, setStudentFormSchedule] = useState('Schedule 1');
+  const [isSavingStudent, setIsSavingStudent] = useState(false);
 
   const [showDeleteStudentModal, setShowDeleteStudentModal] = useState(false);
   const [deletingStudent, setDeletingStudent] = useState<Student | null>(null);
@@ -109,6 +110,7 @@ export const StudentRecordsModule: React.FC<StudentRecordsModuleProps> = ({ onOp
 
   const handleSaveStudent = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingStudent) return;
     if (!studentFormStudentId.trim() || !studentFormName.trim()) {
       showToast?.('Student ID and Full Name are required!', 'error');
       return;
@@ -118,22 +120,10 @@ export const StudentRecordsModule: React.FC<StudentRecordsModuleProps> = ({ onOp
     const trimmedName = studentFormName.trim();
     const yearNum = Number(studentFormYear) || 1;
 
+    setIsSavingStudent(true);
     try {
       if (studentModalMode === 'add') {
-        const newStudent: Student = {
-          id: 's-' + Date.now(),
-          student_id: trimmedId,
-          name: trimmedName,
-          email: `${trimmedId.toLowerCase().replace(/[^a-z0-9]/g, '')}@gct.edu.ph`,
-          program: studentFormProgram,
-          year: yearNum,
-          section: 'A',
-          schedule: studentFormSchedule,
-          status: 'approved'
-        };
-        setMockStudents(prev => [newStudent, ...prev]);
-
-        await fetchApi('/students', {
+        const res = await fetchApi('/students', {
           method: 'POST',
           body: JSON.stringify({
             student_id: trimmedId,
@@ -144,6 +134,22 @@ export const StudentRecordsModule: React.FC<StudentRecordsModuleProps> = ({ onOp
           })
         });
 
+        const saved = res?.student;
+        const newStudent: Student = {
+          id: saved?.id || `student-${trimmedId}`,
+          student_id: saved?.student_id || trimmedId,
+          name: saved?.full_name || trimmedName,
+          email: saved?.email || `${trimmedId.toLowerCase().replace(/[^a-z0-9]/g, '')}@student.gct.edu.ph`,
+          program: saved?.program || studentFormProgram,
+          year: Number(saved?.year_level || yearNum) || 1,
+          section: 'A',
+          schedule: studentFormSchedule,
+          status: 'unregistered',
+          has_account: false
+        };
+        setMockStudents(prev => [newStudent, ...prev]);
+
+        setShowStudentModal(false);
         showToast?.(`Student ${trimmedName} (${trimmedId}) registered successfully!`, 'success');
       } else {
         setMockStudents(prev => prev.map(s => {
@@ -171,16 +177,18 @@ export const StudentRecordsModule: React.FC<StudentRecordsModuleProps> = ({ onOp
           })
         });
 
+        setShowStudentModal(false);
         showToast?.(`Student ${trimmedName} updated to Year ${yearNum}!`, 'success');
       }
 
-      if (refreshStudents) await refreshStudents();
+      if (refreshStudents) void refreshStudents();
     } catch (err: any) {
       console.error('Error saving student in StudentRecordsModule:', err);
       showToast?.(err.message || 'Failed to update student', 'error');
+      setShowStudentModal(false);
+    } finally {
+      setIsSavingStudent(false);
     }
-
-    setShowStudentModal(false);
   };
 
   const handleConfirmDeleteStudent = async () => {
@@ -1415,6 +1423,7 @@ export const StudentRecordsModule: React.FC<StudentRecordsModuleProps> = ({ onOp
                   type="button"
                   onClick={() => setShowStudentModal(false)}
                   className="btn btn-secondary"
+                  disabled={isSavingStudent}
                   style={{ padding: '0.65rem 1.15rem', fontSize: '0.88rem', fontWeight: 700 }}
                 >
                   Cancel
@@ -1422,9 +1431,10 @@ export const StudentRecordsModule: React.FC<StudentRecordsModuleProps> = ({ onOp
                 <button
                   type="submit"
                   className="btn btn-primary"
+                  disabled={isSavingStudent}
                   style={{ padding: '0.65rem 1.15rem', fontSize: '0.88rem', fontWeight: 700 }}
                 >
-                  {studentModalMode === 'add' ? 'Add Student' : 'Save Changes'}
+                  {isSavingStudent ? 'Saving...' : (studentModalMode === 'add' ? 'Add Student' : 'Save Changes')}
                 </button>
               </div>
             </form>

@@ -722,7 +722,7 @@ async function triggerWeeklyResetNotice(req, res) {
  */
 async function createStudent(req, res) {
   try {
-    const { student_id, full_name, name, email, program, year_level, year, schedule, password } = req.body;
+    const { student_id, full_name, name, email, program, year_level, year, schedule, password, create_account } = req.body;
     const cleanId = (student_id || req.body.id || '').trim();
     const studentName = full_name || name;
 
@@ -730,9 +730,7 @@ async function createStudent(req, res) {
       return res.status(400).json({ error: 'Student ID and Full Name are required.' });
     }
 
-    const bcrypt = require('bcryptjs');
-    const defaultPassword = password || 'DefaultPass123!';
-    const password_hash = await bcrypt.hash(defaultPassword, 10);
+    const shouldCreateAccount = Boolean(create_account === true || (password && String(password).trim().length > 0));
     const now = new Date().toISOString();
 
     // 1. Reuse existing id if student already exists, otherwise assign deterministic id (table requires NOT NULL id)
@@ -749,7 +747,7 @@ async function createStudent(req, res) {
       full_name: studentName,
       program: program || 'BSIT',
       year_level: Number(year_level || year) || 1,
-      status: 'approved',
+      status: shouldCreateAccount ? 'approved' : 'unregistered',
       verified: true,
       created_at: now
     };
@@ -763,40 +761,45 @@ async function createStudent(req, res) {
 
     if (sErr) throw sErr;
 
-    // 2. Upsert into accounts table (with NOT NULL id)
-    const { data: existingAccRows } = await supabase
-      .from('accounts')
-      .select('id')
-      .or(`username.eq.${cleanId},student_id.eq.${cleanId}`)
-      .limit(1);
-    const accountDbId = existingAccRows?.[0]?.id || `acc-${cleanId}`;
+    // 2. Only create a login account in `accounts` / `profiles` when explicitly requested
+    // (Adding a student from Student Academic Records creates a directory record only, not a User Management login account)
+    if (shouldCreateAccount) {
+      const bcrypt = require('bcryptjs');
+      const password_hash = await bcrypt.hash(String(password || 'DefaultPass123!'), 10);
 
-    const { error: aErr } = await supabase
-      .from('accounts')
-      .upsert([{
-        id: accountDbId,
-        student_id: cleanId,
-        username: cleanId,
-        password_hash,
-        role: 'student',
-        status: 'approved',
-        created_at: now
-      }], { onConflict: 'username' });
+      const { data: existingAccRows } = await supabase
+        .from('accounts')
+        .select('id')
+        .or(`username.eq.${cleanId},student_id.eq.${cleanId}`)
+        .limit(1);
+      const accountDbId = existingAccRows?.[0]?.id || `acc-${cleanId}`;
 
-    if (aErr) console.warn('Account creation warning:', aErr.message);
-
-    // 3. Sync profiles table
-    if (email) {
-      await supabase
-        .from('profiles')
+      const { error: aErr } = await supabase
+        .from('accounts')
         .upsert([{
           id: accountDbId,
-          email,
+          student_id: cleanId,
+          username: cleanId,
+          password_hash,
           role: 'student',
-          full_name: studentName,
-          approval_status: 'approved',
+          status: 'approved',
           created_at: now
-        }], { onConflict: 'email' });
+        }], { onConflict: 'username' });
+
+      if (aErr) console.warn('Account creation warning:', aErr.message);
+
+      if (email) {
+        await supabase
+          .from('profiles')
+          .upsert([{
+            id: accountDbId,
+            email,
+            role: 'student',
+            full_name: studentName,
+            approval_status: 'approved',
+            created_at: now
+          }], { onConflict: 'email' });
+      }
     }
 
     global._cachedStudentSummaries = null;
@@ -804,7 +807,10 @@ async function createStudent(req, res) {
 
     res.status(201).json({
       message: `Student ${cleanId} created successfully in Supabase!`,
-      student: newStudent
+      student: {
+        ...newStudent,
+        has_account: shouldCreateAccount
+      }
     });
   } catch (error) {
     console.error('Create Student Error:', error);

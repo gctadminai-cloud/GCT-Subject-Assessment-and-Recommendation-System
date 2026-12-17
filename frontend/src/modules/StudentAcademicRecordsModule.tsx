@@ -74,6 +74,7 @@ export const StudentAcademicRecordsModule: React.FC<StudentAcademicRecordsModule
   const [studentFormProgram, setStudentFormProgram] = useState('BSIT');
   const [studentFormYear, setStudentFormYear] = useState<number>(1);
   const [studentFormSchedule, setStudentFormSchedule] = useState('Schedule 1');
+  const [isSavingStudent, setIsSavingStudent] = useState(false);
 
   // Delete Student Modal
   const [showDeleteStudentModal, setShowDeleteStudentModal] = useState(false);
@@ -323,6 +324,7 @@ export const StudentAcademicRecordsModule: React.FC<StudentAcademicRecordsModule
 
   const handleSaveStudent = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingStudent) return;
     if (!studentFormStudentId.trim() || !studentFormName.trim()) {
       showToast('Student ID and Full Name are required!', 'error');
       return;
@@ -332,6 +334,7 @@ export const StudentAcademicRecordsModule: React.FC<StudentAcademicRecordsModule
     const trimmedName = studentFormName.trim();
     const yearNum = Number(studentFormYear) || 1;
 
+    setIsSavingStudent(true);
     try {
       if (studentModalMode === 'add') {
         const res = await fetchApi('/students', {
@@ -355,10 +358,12 @@ export const StudentAcademicRecordsModule: React.FC<StudentAcademicRecordsModule
           year: Number(saved?.year_level || yearNum) || 1,
           section: 'A',
           schedule: studentFormSchedule,
-          status: 'approved'
+          status: 'unregistered',
+          has_account: false
         };
         setMockStudents(prev => [newStudent, ...prev]);
 
+        setShowStudentModal(false);
         showToast(`Student ${trimmedName} (${trimmedId}) successfully registered in Supabase!`, 'success');
       } else if (editingStudentId) {
         // Optimistically update local list
@@ -403,16 +408,18 @@ export const StudentAcademicRecordsModule: React.FC<StudentAcademicRecordsModule
           })
         });
 
+        setShowStudentModal(false);
         showToast(`Student ${trimmedName} updated to Year ${yearNum} in Supabase!`, 'success');
       }
 
-      if (refreshStudents) await refreshStudents();
+      if (refreshStudents) void refreshStudents();
     } catch (err: any) {
       console.error('Error saving student profile:', err);
       showToast(err.message || 'Failed to update student in Supabase', 'error');
+      setShowStudentModal(false);
+    } finally {
+      setIsSavingStudent(false);
     }
-
-    setShowStudentModal(false);
   };
 
   const handleConfirmDeleteStudent = async () => {
@@ -1941,11 +1948,12 @@ export const StudentAcademicRecordsModule: React.FC<StudentAcademicRecordsModule
                   type="button"
                   onClick={() => setShowStudentModal(false)}
                   className="btn btn-secondary"
+                  disabled={isSavingStudent}
                 >
                   Cancel
                 </button>
-                <button type="submit" className="btn btn-primary">
-                  {studentModalMode === 'add' ? 'Save Student' : 'Save Changes'}
+                <button type="submit" className="btn btn-primary" disabled={isSavingStudent}>
+                  {isSavingStudent ? 'Saving...' : (studentModalMode === 'add' ? 'Save Student' : 'Save Changes')}
                 </button>
               </div>
             </form>

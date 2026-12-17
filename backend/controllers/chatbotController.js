@@ -2856,7 +2856,8 @@ async function queryChatbot(req, res, customSupabase = null) {
       } else {
         const isRegistrationOrPublic = /\b(create account|create student account|how to register|register|sign up|signup|how to apply|apply|programs|program|course|courses|offer|admissions|admission|office hours|campus|location|contact|registrar office|faq|faqs)\b/i.test(query);
 
-        const isConfidentialStudentQuery = /\b(grade|grades|gwa|record|records|transcript|passed|failed|fail|retake|prereq|prerequisite|eval|evaluation|standing|who is|status of|profile of|user list|students list|password|passwords)\b/i.test(query) || (/\b\d{4,6}\b/.test(query) && !isRegistrationOrPublic);
+        const guestQueryWithoutAY = query.replace(/\b(?:19|20)\d{2}-(?:19|20)\d{2}\b/g, ' ');
+        const isConfidentialStudentQuery = /\b(grade|grades|gwa|record|records|transcript|passed|failed|fail|retake|prereq|prerequisite|eval|evaluation|standing|who is|status of|profile of|user list|students list|password|passwords)\b/i.test(query) || (/\b\d{4,6}\b/.test(guestQueryWithoutAY) && !isRegistrationOrPublic);
 
         if (isConfidentialStudentQuery && !isRegistrationOrPublic) {
           assistantResponse = userIsTagalog
@@ -2936,9 +2937,14 @@ Instructions:
         systemPrompt = '';
       } else {
 
-        // Check if student is attempting to query another student ID or other students
-        const idMatches = query.match(/\b\d{4}-\d{4,5}\b/g) || query.match(/\b\d{4,6}\b/g) || query.match(/\bGCT-\d+\b/gi);
-        const isAskingOtherStudentId = idMatches && idMatches.some(id => {
+        // Strip academic year ranges (e.g. "2025-2026", "2026-2027") before scanning for student IDs
+        const queryWithoutAY = query.replace(/\b(?:19|20)\d{2}-(?:19|20)\d{2}\b/g, ' ');
+        const idMatches = [
+          ...(queryWithoutAY.match(/\b\d{4}-\d{4,5}\b/g) || []),
+          ...(queryWithoutAY.match(/\b\d{4,6}\b/g) || []),
+          ...(queryWithoutAY.match(/\bGCT-\d+\b/gi) || [])
+        ];
+        const isAskingOtherStudentId = idMatches.length > 0 && idMatches.some(id => {
           const clean = id.replace(/^GCT-/i, '').trim();
           return clean.toLowerCase() !== ownStudentId.toLowerCase();
         });

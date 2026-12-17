@@ -86,7 +86,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onGoToRegister }) => {
             }}
           />
           <h2 style={{ fontSize: '1.65rem', fontWeight: 800, color: 'var(--text-main)', margin: 0 }}>
-            AI-Based Subject Recommendation and Assessment System
+            AI-Based Subject Assessment and Recommendation System
           </h2>
           <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', marginTop: '0.35rem', fontWeight: 500 }}>
             Garcia College of Technology

@@ -302,7 +302,7 @@ export const StudentAcademicRecordsModule: React.FC<StudentAcademicRecordsModule
   // -------------------------------------------------------------
   const handleOpenAddStudentModal = () => {
     setStudentModalMode('add');
-    setStudentFormStudentId(`GCT-2026-00${mockStudents.length + 1}`);
+    setStudentFormStudentId('');
     setStudentFormName('');
     setStudentFormProgram(selectedCourseCode || 'BSIT');
     setStudentFormYear(Number(selectedYearLevel) || 1);
@@ -334,20 +334,7 @@ export const StudentAcademicRecordsModule: React.FC<StudentAcademicRecordsModule
 
     try {
       if (studentModalMode === 'add') {
-        const newStudent: Student = {
-          id: `s-${Date.now()}`,
-          student_id: trimmedId,
-          name: trimmedName,
-          email: `${trimmedId.toLowerCase().replace(/[^a-z0-9]/g, '')}@gct.edu.ph`,
-          program: studentFormProgram,
-          year: yearNum,
-          section: 'A',
-          schedule: studentFormSchedule,
-          status: 'approved'
-        };
-        setMockStudents(prev => [newStudent, ...prev]);
-
-        await fetchApi('/students', {
+        const res = await fetchApi('/students', {
           method: 'POST',
           body: JSON.stringify({
             student_id: trimmedId,
@@ -357,6 +344,20 @@ export const StudentAcademicRecordsModule: React.FC<StudentAcademicRecordsModule
             schedule: studentFormSchedule
           })
         });
+
+        const saved = res?.student;
+        const newStudent: Student = {
+          id: saved?.id || `student-${trimmedId}`,
+          student_id: saved?.student_id || trimmedId,
+          name: saved?.full_name || trimmedName,
+          email: saved?.email || `${trimmedId.toLowerCase().replace(/[^a-z0-9]/g, '')}@student.gct.edu.ph`,
+          program: saved?.program || studentFormProgram,
+          year: Number(saved?.year_level || yearNum) || 1,
+          section: 'A',
+          schedule: studentFormSchedule,
+          status: 'approved'
+        };
+        setMockStudents(prev => [newStudent, ...prev]);
 
         showToast(`Student ${trimmedName} (${trimmedId}) successfully registered in Supabase!`, 'success');
       } else if (editingStudentId) {
@@ -1128,69 +1129,69 @@ export const StudentAcademicRecordsModule: React.FC<StudentAcademicRecordsModule
       }
 
       const parsedPreview: CsvPreviewRow[] = rawRows.map((row, idx) => {
-          const keys = Object.keys(row);
-          const findVal = (...possibleKeys: string[]) => {
-            for (const pk of possibleKeys) {
-              const matchKey = keys.find(k => k.trim().toLowerCase() === pk.toLowerCase());
-              if (matchKey && row[matchKey] !== undefined && row[matchKey] !== null && row[matchKey] !== '') {
-                return row[matchKey];
-              }
+        const keys = Object.keys(row);
+        const findVal = (...possibleKeys: string[]) => {
+          for (const pk of possibleKeys) {
+            const matchKey = keys.find(k => k.trim().toLowerCase() === pk.toLowerCase());
+            if (matchKey && row[matchKey] !== undefined && row[matchKey] !== null && row[matchKey] !== '') {
+              return row[matchKey];
             }
-            return '';
-          };
-
-          const studentId = String(findVal('Student ID', 'student_id', 'ID', 'StudentID', 'StudentNo', 'Student No', 'id') || `GCT-2024-000${idx + 1}`).trim();
-          const name = String(findVal('Full Name', 'full_name', 'Name', 'Student Name', 'FullName') || 'Student Name').trim();
-          const course = String(findVal('Course', 'Program', 'course', 'program', 'Degree') || 'BSIT').trim();
-          const year = Number(findVal('Year Level', 'year_level', 'Year', 'Yr', 'year')) || 1;
-          const code = String(findVal('Subject', 'subject', 'Cat No.', 'Cat No', 'Subject Code', 'Code', 'code', 'cat_no') || 'IT 101').trim();
-          const title = String(findVal('Descriptive Title', 'Title', 'Subject Title', 'Description', 'Subject Description') || code).trim();
-          const units = Number(findVal('Units', 'Unit', 'units')) || 3;
-          const gradeVal = findVal('Grade', 'grade', 'Grade (%)', 'Final Grade', 'raw_grade', 'rating');
-          const grade = gradeVal !== '' && gradeVal != null ? String(gradeVal) : '';
-
-          // Intelligently construct term from semester + academic_year if separate
-          const semVal = String(findVal('Semester', 'semester', 'Sem', 'sem')).trim();
-          const ayVal = String(findVal('Academic Year', 'academic_year', 'AY', 'ay')).trim();
-          let term = String(findVal('Term', 'Academic Term', 'term')).trim();
-          if (!term && ayVal) {
-            const semClean = /2nd|second/i.test(semVal) ? '2nd Sem' : /summer/i.test(semVal) ? 'Summer' : '1st Sem';
-            term = `${ayVal} ${semClean}`;
-          } else if (!term) {
-            term = `${activeAcademicYear || '2025-2026'} 1st Sem`;
           }
+          return '';
+        };
 
-          const numGrade = grade !== '' ? parseFloat(grade) : null;
-          let status: CsvPreviewRow['status'] = 'valid';
-          let errorMsg = '';
+        const studentId = String(findVal('Student ID', 'student_id', 'ID', 'StudentID', 'StudentNo', 'Student No', 'id') || `GCT-2024-000${idx + 1}`).trim();
+        const name = String(findVal('Full Name', 'full_name', 'Name', 'Student Name', 'FullName') || 'Student Name').trim();
+        const course = String(findVal('Course', 'Program', 'course', 'program', 'Degree') || 'BSIT').trim();
+        const year = Number(findVal('Year Level', 'year_level', 'Year', 'Yr', 'year')) || 1;
+        const code = String(findVal('Subject', 'subject', 'Cat No.', 'Cat No', 'Subject Code', 'Code', 'code', 'cat_no') || 'IT 101').trim();
+        const title = String(findVal('Descriptive Title', 'Title', 'Subject Title', 'Description', 'Subject Description') || code).trim();
+        const units = Number(findVal('Units', 'Unit', 'units')) || 3;
+        const gradeVal = findVal('Grade', 'grade', 'Grade (%)', 'Final Grade', 'raw_grade', 'rating');
+        const grade = gradeVal !== '' && gradeVal != null ? String(gradeVal) : '';
 
-          if (numGrade !== null && (isNaN(numGrade) || numGrade < 1.0 || numGrade > 5.0)) {
-            status = 'invalid_grade';
-            errorMsg = 'Grade must be between 1.00 and 5.00';
-          } else if (numGrade === null) {
-            status = 'valid_pending';
-            errorMsg = 'Pending encoding';
-          }
+        // Intelligently construct term from semester + academic_year if separate
+        const semVal = String(findVal('Semester', 'semester', 'Sem', 'sem')).trim();
+        const ayVal = String(findVal('Academic Year', 'academic_year', 'AY', 'ay')).trim();
+        let term = String(findVal('Term', 'Academic Term', 'term')).trim();
+        if (!term && ayVal) {
+          const semClean = /2nd|second/i.test(semVal) ? '2nd Sem' : /summer/i.test(semVal) ? 'Summer' : '1st Sem';
+          term = `${ayVal} ${semClean}`;
+        } else if (!term) {
+          term = `${activeAcademicYear || '2025-2026'} 1st Sem`;
+        }
 
-          return {
-            id: `parsed-${Date.now()}-${idx}`,
-            studentId,
-            name,
-            course,
-            year,
-            code,
-            title,
-            units,
-            grade,
-            term,
-            status,
-            errorMsg
-          };
-        });
+        const numGrade = grade !== '' ? parseFloat(grade) : null;
+        let status: CsvPreviewRow['status'] = 'valid';
+        let errorMsg = '';
 
-        setCsvPreviewRows(parsedPreview);
-        setIsCsvUploaded(true);
-        showToast(`Parsed ${parsedPreview.length} grade records from "${file.name}"!`, 'info');
+        if (numGrade !== null && (isNaN(numGrade) || numGrade < 1.0 || numGrade > 5.0)) {
+          status = 'invalid_grade';
+          errorMsg = 'Grade must be between 1.00 and 5.00';
+        } else if (numGrade === null) {
+          status = 'valid_pending';
+          errorMsg = 'Pending encoding';
+        }
+
+        return {
+          id: `parsed-${Date.now()}-${idx}`,
+          studentId,
+          name,
+          course,
+          year,
+          code,
+          title,
+          units,
+          grade,
+          term,
+          status,
+          errorMsg
+        };
+      });
+
+      setCsvPreviewRows(parsedPreview);
+      setIsCsvUploaded(true);
+      showToast(`Parsed ${parsedPreview.length} grade records from "${file.name}"!`, 'info');
     } catch (err: any) {
       console.error('Error parsing file:', err);
       showToast(`Error parsing file: ${err?.message || 'Invalid format'}`, 'error');
@@ -1325,8 +1326,8 @@ export const StudentAcademicRecordsModule: React.FC<StudentAcademicRecordsModule
       let sGrades = (fetchedStudentGrades[st.student_id] && fetchedStudentGrades[st.student_id].length > 0)
         ? fetchedStudentGrades[st.student_id]
         : (cleanSid && fetchedStudentGrades[cleanSid] && fetchedStudentGrades[cleanSid].length > 0)
-        ? fetchedStudentGrades[cleanSid]
-        : (cleanSid && gradesByStudentIdMap.get(cleanSid.toLowerCase())) ||
+          ? fetchedStudentGrades[cleanSid]
+          : (cleanSid && gradesByStudentIdMap.get(cleanSid.toLowerCase())) ||
           (rawSid && gradesByStudentIdMap.get(rawSid.toLowerCase())) ||
           [];
 
@@ -1559,7 +1560,7 @@ export const StudentAcademicRecordsModule: React.FC<StudentAcademicRecordsModule
             className="btn btn-primary"
             style={{ fontSize: '0.82rem', padding: '0.55rem 1.1rem', display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}
           >
-            <Plus size={16} /> Add Student Record
+            <Plus size={16} /> Add Student
           </button>
         </div>
       </div>
@@ -1661,7 +1662,7 @@ export const StudentAcademicRecordsModule: React.FC<StudentAcademicRecordsModule
               <Users size={40} style={{ margin: '0 auto 0.75rem', opacity: 0.4 }} />
               <div style={{ fontWeight: 700, fontSize: '0.95rem' }}>No student records found</div>
               <p style={{ fontSize: '0.82rem', marginTop: '0.25rem' }}>
-                Click "Add Student Record" or "Import Students" to add students to this directory.
+                Click "Add Student" or "Import Students" to add students to this directory.
               </p>
             </div>
           ) : (
@@ -1887,7 +1888,7 @@ export const StudentAcademicRecordsModule: React.FC<StudentAcademicRecordsModule
                   value={studentFormStudentId}
                   onChange={e => setStudentFormStudentId(e.target.value)}
                   className="form-input"
-                  placeholder="e.g. GCT-2026-0001"
+                  placeholder="Enter student ID"
                   required
                 />
               </div>

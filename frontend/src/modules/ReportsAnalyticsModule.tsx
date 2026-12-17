@@ -180,7 +180,7 @@ export const ReportsAnalyticsModule: React.FC = () => {
     const passedGrades = validGrades.filter(g => g.status === 'passed' || Number(g.grade) <= 3.0);
     const overallPassRate = validGrades.length > 0
       ? ((passedGrades.length / validGrades.length) * 100).toFixed(1)
-      : '100.0';
+      : '0.0';
 
     // Total backlog units needing retake
     const totalBacklogUnits = studentEvaluations.reduce(
@@ -295,7 +295,7 @@ export const ReportsAnalyticsModule: React.FC = () => {
 
       const valid = progGrades.filter(g => typeof g.grade === 'number');
       const passed = valid.filter(g => g.status === 'passed' || Number(g.grade) <= 3.0);
-      const passRate = valid.length > 0 ? Math.round((passed.length / valid.length) * 100) : 100;
+      const passRate = progStudents.length > 0 && valid.length > 0 ? Math.round((passed.length / valid.length) * 100) : 0;
 
       const regularCount = progStudents.filter(s => s.isRegular).length;
       const irregularCount = progStudents.length - regularCount;
@@ -337,7 +337,7 @@ export const ReportsAnalyticsModule: React.FC = () => {
       });
       const valid = yrGrades.filter(g => typeof g.grade === 'number');
       const passed = valid.filter(g => g.status === 'passed' || Number(g.grade) <= 3.0);
-      const passRate = valid.length > 0 ? Math.round((passed.length / valid.length) * 100) : 100;
+      const passRate = yrStudents.length > 0 && valid.length > 0 ? Math.round((passed.length / valid.length) * 100) : 0;
 
       return {
         year: yr,

@@ -412,7 +412,7 @@ function extractRequestOrigin(req) {
   if (!requestOrigin && req?.headers?.referer) {
     try {
       requestOrigin = new URL(req.headers.referer).origin;
-    } catch (_) {}
+    } catch (_) { }
   }
   if (!requestOrigin && req?.headers?.['x-forwarded-host']) {
     const proto = req.headers['x-forwarded-proto'] || 'https';
@@ -735,26 +735,46 @@ async function createStudent(req, res) {
     const password_hash = await bcrypt.hash(defaultPassword, 10);
     const now = new Date().toISOString();
 
-    // 1. Upsert into students table
+    // 1. Reuse existing id if student already exists, otherwise assign deterministic id (table requires NOT NULL id)
+    const { data: existingStudentRows } = await supabase
+      .from('students')
+      .select('id')
+      .eq('student_id', cleanId)
+      .limit(1);
+    const studentDbId = existingStudentRows?.[0]?.id || `student-${cleanId}`;
+
+    const studentPayload = {
+      id: studentDbId,
+      student_id: cleanId,
+      full_name: studentName,
+      program: program || 'BSIT',
+      year_level: Number(year_level || year) || 1,
+      status: 'approved',
+      verified: true,
+      created_at: now
+    };
+    if (email) studentPayload.email = String(email).trim();
+
     const { data: newStudent, error: sErr } = await supabase
       .from('students')
-      .upsert([{
-        student_id: cleanId,
-        full_name: studentName,
-        program: program || 'BSIT',
-        year_level: Number(year_level || year) || 1,
-        verified: true,
-        created_at: now
-      }], { onConflict: 'student_id' })
+      .upsert([studentPayload], { onConflict: 'student_id' })
       .select('*')
       .single();
 
     if (sErr) throw sErr;
 
-    // 2. Upsert into accounts table
+    // 2. Upsert into accounts table (with NOT NULL id)
+    const { data: existingAccRows } = await supabase
+      .from('accounts')
+      .select('id')
+      .or(`username.eq.${cleanId},student_id.eq.${cleanId}`)
+      .limit(1);
+    const accountDbId = existingAccRows?.[0]?.id || `acc-${cleanId}`;
+
     const { error: aErr } = await supabase
       .from('accounts')
       .upsert([{
+        id: accountDbId,
         student_id: cleanId,
         username: cleanId,
         password_hash,
@@ -770,7 +790,7 @@ async function createStudent(req, res) {
       await supabase
         .from('profiles')
         .upsert([{
-          id: `prof-${Date.now()}`,
+          id: accountDbId,
           email,
           role: 'student',
           full_name: studentName,
@@ -778,6 +798,9 @@ async function createStudent(req, res) {
           created_at: now
         }], { onConflict: 'email' });
     }
+
+    global._cachedStudentSummaries = null;
+    global._cachedStudentSummariesTime = 0;
 
     res.status(201).json({
       message: `Student ${cleanId} created successfully in Supabase!`,
@@ -852,11 +875,14 @@ async function updateStudent(req, res) {
       updated = uData?.[0] || null;
     } else if (bareId || reqStudentId) {
       // If student was not yet in students table, create/insert them with the specified year level!
+      const targetSid = bareId || reqStudentId;
       const newStudentPayload = {
-        student_id: bareId || reqStudentId,
+        id: `student-${targetSid}`,
+        student_id: targetSid,
         full_name: studentName || 'Student',
         program: program || 'BSIT',
         year_level: Number(year_level !== undefined ? year_level : (year || 1)),
+        status: 'approved',
         verified: true,
         created_at: new Date().toISOString()
       };

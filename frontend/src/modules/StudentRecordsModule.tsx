@@ -88,6 +88,7 @@ export const StudentRecordsModule: React.FC<StudentRecordsModuleProps> = ({ onOp
     setStudentModalMode('add');
     setStudentFormId('');
     setStudentFormStudentId(`GCT-2024-${Math.floor(1000 + Math.random() * 9000)}`);
+    setStudentFormStudentId('');
     setStudentFormName('');
     setStudentFormProgram('BSIT');
     setStudentFormYear(1);
@@ -264,7 +265,7 @@ export const StudentRecordsModule: React.FC<StudentRecordsModuleProps> = ({ onOp
       setOcrFileName(file.name);
       setIsOcrProcessing(true);
       setOcrProgress(20);
-      
+
       setTimeout(() => setOcrProgress(50), 300);
       setTimeout(() => setOcrProgress(85), 650);
       setTimeout(() => {
@@ -283,7 +284,7 @@ export const StudentRecordsModule: React.FC<StudentRecordsModuleProps> = ({ onOp
     setOcrFileName('Enrolled_Students_ClassList_Scanned.png');
     setIsOcrProcessing(true);
     setOcrProgress(25);
-    
+
     setTimeout(() => setOcrProgress(60), 300);
     setTimeout(() => setOcrProgress(90), 650);
     setTimeout(() => {
@@ -1326,7 +1327,7 @@ export const StudentRecordsModule: React.FC<StudentRecordsModuleProps> = ({ onOp
                     value={studentFormStudentId}
                     onChange={e => setStudentFormStudentId(e.target.value)}
                     className="form-input"
-                    placeholder="e.g. GCT-2024-0019"
+                    placeholder="Enter student ID"
                     required
                     style={{ width: '100%', padding: '0.65rem', fontSize: '0.88rem' }}
                   />

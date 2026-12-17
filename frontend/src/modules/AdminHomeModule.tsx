@@ -73,7 +73,7 @@ export const AdminHomeModule: React.FC<AdminHomeModuleProps> = ({ onTabChange })
   const passedGrades = validGrades.filter(g => g.status === 'passed');
   const passingRate = validGrades.length > 0
     ? Math.round((passedGrades.length / validGrades.length) * 100)
-    : 100;
+    : 0;
 
 
   // Program Distribution Statistics
@@ -88,13 +88,15 @@ export const AdminHomeModule: React.FC<AdminHomeModuleProps> = ({ onTabChange })
     const progSubjects = curriculumSubjects.filter(cs => (cs.program || '').toUpperCase() === prog.code.toUpperCase());
     const progGrades = mockAcademicGrades.filter(g => {
       const st = mockStudents.find(s => s.student_id === g.studentId);
-      return st?.program?.toUpperCase() === prog.code.toUpperCase() || g.code?.startsWith(prog.code.replace('BS', ''));
+      return st
+        ? st.program?.toUpperCase() === prog.code.toUpperCase()
+        : g.code?.startsWith(prog.code.replace('BS', ''));
     });
     const progValidGrades = progGrades.filter(g => typeof g.grade === 'number');
     const progPassedGrades = progValidGrades.filter(g => g.status === 'passed');
-    const progPassRate = progValidGrades.length > 0
+    const progPassRate = progStudents.length > 0 && progValidGrades.length > 0
       ? Math.round((progPassedGrades.length / progValidGrades.length) * 100)
-      : 100;
+      : 0;
     const progDeficient = progStudents.filter(s => s.has_deficiencies || s.hasDeficiencies).length;
 
     return {
@@ -842,21 +844,21 @@ export const AdminHomeModule: React.FC<AdminHomeModuleProps> = ({ onTabChange })
                       )}
                     </div>
                   </td>
-                  <td style={{ textAlign: 'center' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.45rem' }}>
-                      <div style={{ width: '50px', height: '6px', background: '#E2E8F0', borderRadius: '3px', overflow: 'hidden' }}>
-                        <div style={{
-                          width: `${Math.min(100, p.passRate)}%`,
-                          height: '100%',
-                          background: p.passRate >= 75 ? '#10B981' : '#F59E0B',
-                          borderRadius: '3px'
-                        }} />
+                    <td style={{ textAlign: 'center' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.45rem' }}>
+                        <div style={{ width: '50px', height: '6px', background: '#E2E8F0', borderRadius: '3px', overflow: 'hidden' }}>
+                          <div style={{
+                            width: `${Math.min(100, p.passRate)}%`,
+                            height: '100%',
+                            background: p.studentCount === 0 ? '#CBD5E1' : (p.passRate >= 75 ? '#10B981' : '#F59E0B'),
+                            borderRadius: '3px'
+                          }} />
+                        </div>
+                        <span style={{ fontSize: '0.75rem', fontWeight: 800, color: p.studentCount === 0 ? '#64748B' : (p.passRate >= 75 ? '#059669' : '#D97706') }}>
+                          {p.passRate}%
+                        </span>
                       </div>
-                      <span style={{ fontSize: '0.75rem', fontWeight: 800, color: p.passRate >= 75 ? '#059669' : '#D97706' }}>
-                        {p.passRate}%
-                      </span>
-                    </div>
-                  </td>
+                    </td>
                 </tr>
               ))}
             </tbody>
